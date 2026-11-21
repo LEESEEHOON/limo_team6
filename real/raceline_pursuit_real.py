@@ -90,11 +90,11 @@ class RacelinePursuit(Node):
         self.local_len = p('local_length', 3.0).value           # local path 길이 [m]
         self.d_max = p('offset_max', 0.6).value                 # 좌우 오프셋 후보 범위 [m]
         self.d_step = p('offset_step', 0.1).value               # 오프셋 간격 [m]
-        self.trans_min = p('transition_min', 1.2).value         # 오프셋 바꾸는 최소 거리 [m]
+        self.trans_min = p('transition_min', 1.8).value         # 오프셋 바꾸는 최소 거리 [m]
         self.w_offset = p('w_offset', 1.0).value                # 비용: raceline에서 벗어난 정도
         self.w_change = p('w_change', 0.5).value                # 비용: 직전 선택과의 차이 (흔들림 억제)
-        self.w_clear = p('w_clear', 0.6).value                  # 비용: 장애물과 가까움
-        self.clear_pref = p('clear_pref', 0.15).value           # 이 여유보다 가까우면 비용이 붙는다 [m]
+        self.w_clear = p('w_clear', 1.2).value                  # 비용: 장애물과 가까움
+        self.clear_pref = p('clear_pref', 0.25).value           # 이 여유보다 가까우면 비용이 붙는다 [m]
         # 차체 사각형 (base_link = 앞뒤 바퀴 정중앙). LIMO 길이 ~0.32 m, 폭 ~0.213 m
         self.half_len = p('half_length', 0.16).value
         self.half_wid = p('half_width', 0.11).value
