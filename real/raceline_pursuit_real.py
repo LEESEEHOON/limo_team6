@@ -34,7 +34,7 @@
   python3 raceline_pursuit_real.py --ros-args -p v_max:=0.3 (속도 낮출 때)
   python3 raceline_pursuit_real.py --ros-args -p scan_topic:=/ydlidar/scan   (라이다 토픽 이름이 다를 때)
 시뮬에서 이 파일을 테스트할 때
-  python3 raceline_pursuit_real.py --ros-args -p use_sim_time:=true -p output:=twist -p wheelbase:=0.24 -p v_max:=1.0 -p v_avoid:=0.6 -p v_min:=0.25 -p a_lat_max:=0.8 -p a_long_max:=0.6 -p v_gap_min:=0.4 -p a_brake:=0.6
+  python3 raceline_pursuit_real.py --ros-args -p use_sim_time:=true -p output:=twist -p wheelbase:=0.24 -p v_max:=1.0 -p v_avoid:=0.6 -p v_min:=0.25 -p a_lat_max:=1.0 -p a_long_max:=0.8 -p v_gap_min:=0.6 -p a_brake:=1.0
 """
 import math
 import csv
@@ -102,7 +102,7 @@ class RacelinePursuit(Node):
         self.v_avoid = p('v_avoid', 0.25).value                  # 보조 조향 궤적으로 빠져나갈 때 최고 속도
         # [D] 속도
         self.v_gap_min = p('v_gap_min', 0.15).value             # 장애물 옆 간격이 safety_margin뿐일 때 속도 [m/s]
-        self.gap_full = p('gap_full', 0.30).value               # 장애물 옆 간격이 이 이상이면 장애물 때문에 감속 안 함 [m]
+        self.gap_full = p('gap_full', 0.20).value               # 장애물 옆 간격이 이 이상이면 장애물 때문에 감속 안 함 [m]
         self.a_brake = p('a_brake', 0.4).value                  # 미리 감속할 때 쓰는 감속도 [m/s^2]
         # [A] 벽 지도
         self.wall_map_path = p('wall_map', '').value or os.path.join(HERE, 'maps', 'q1_grid.npz')
