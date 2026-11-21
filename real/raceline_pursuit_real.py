@@ -16,7 +16,14 @@
         충돌 검사와 경로 비용은 벽+장애물 모두(벽에 붙지 않게), 장애물 옆 감속은 장애물만 본다.
   - [D] 속도: 제한값을 모아 가장 작은 값 하나만 쓴다.
         v = min(레이싱 라인 속도 프로파일, local path 곡률 제한, 장애물 옆 간격 제한(그 지점까지 감속 가능한 속도),
-                지금 조향의 횡가속도 제한) → 가속만 a_long_max로 제한 (감속은 바로).
+                지금 조향의 횡가속도 제한, TTC 비상 브레이크) → 가속만 a_long_max로 제한 (감속은 바로).
+  - [추적] (기본 끔, use_tracking) 장애물 점을 덩어리로 묶어 프레임마다 이어 붙이고 속도를 추정한다 (다른 리모).
+        속도 = 점마다 이전 프레임의 가장 가까운 점까지 이동량의 중앙값 (4프레임 연속 일정해야 '움직임').
+        움직이는 덩어리는 경로 후보를 검사할 때 '그 시각의 예상 위치'로 옮겨서 본다 (최대 track_horizon 초).
+  - [TTC] 지금 명령(속도, 조향)대로 앞으로 굴려서 차체가 점에 닿는 거리 s_c를 구하고,
+        그 전에 a_emerg로 멈출 수 있는 속도로 제한한다 (v ≤ √(2·a_emerg·(s_c − 5 cm))). 플래너가 틀려도 마지막 안전장치.
+  - [B] 오프셋 후보마다 옆으로 옮기는 길이를 여러 개(trans_scales배) 만들고, 보는 거리를 속도에 비례해 늘린다(최대 local_length_max).
+        비용에 '그 경로로 낼 수 있는 속도'를 넣어(w_speed) 감속이 적은 완만한 경로를 고른다.
 
 출력
   /limo/ack_cmd (ackermann_msgs/AckermannDrive: speed[m/s], steering_angle[rad]) → 리모 구동 노드가 바로 받음
@@ -34,7 +41,7 @@
   python3 raceline_pursuit_real.py --ros-args -p v_max:=0.3 (속도 낮출 때)
   python3 raceline_pursuit_real.py --ros-args -p scan_topic:=/ydlidar/scan   (라이다 토픽 이름이 다를 때)
 시뮬에서 이 파일을 테스트할 때
-  python3 raceline_pursuit_real.py --ros-args -p use_sim_time:=true -p output:=twist -p wheelbase:=0.24 -p v_max:=1.0 -p v_avoid:=0.6 -p v_min:=0.25 -p a_lat_max:=1.0 -p a_long_max:=0.8 -p v_gap_min:=0.6 -p a_brake:=1.0
+  python3 raceline_pursuit_real.py --ros-args -p use_sim_time:=true -p output:=twist -p wheelbase:=0.24 -p v_max:=1.0 -p v_avoid:=0.6 -p v_min:=0.25 -p a_lat_max:=1.0 -p a_long_max:=0.8 -p v_gap_min:=0.6 -p a_brake:=1.0 -p a_emerg:=1.5
 """
 import math
 import csv
@@ -108,6 +115,21 @@ class RacelinePursuit(Node):
         self.wall_map_path = p('wall_map', '').value or os.path.join(HERE, 'maps', 'q1_grid.npz')
         self.use_wall_map = p('use_wall_map', True).value
         self.wall_tol = p('wall_tol', 0.12).value               # 지도 벽에서 이 거리 안의 라이다 점은 벽으로 본다 [m]
+        # [추적] 다른 리모 (움직이는 장애물)
+        self.use_tracking = p('use_tracking', False).value     # 시뮬에서 멈춘 장애물을 움직인다고 착각한 적이 있어 기본 끔
+        self.cluster_gap = p('cluster_gap', 0.25).value         # 이웃 점 사이가 이보다 멀면 다른 덩어리 [m]
+        self.track_gate = p('track_gate', 0.4).value            # 이전 프레임 덩어리와 이어 붙일 최대 거리 [m]
+        self.v_moving = p('v_moving', 0.15).value               # 이보다 빠르면 움직이는 장애물로 본다 [m/s]
+        self.track_horizon = p('track_horizon', 1.5).value      # 예측 최대 시간 [s]
+        self.v_obj_max = p('v_obj_max', 1.2).value              # 이보다 빠른 측정은 잡음(덩어리 끊김)으로 본다 [m/s]
+        self.moving_frames = p('moving_frames', 4).value        # 이만큼 연속으로 일정하게 움직여야 '움직이는 장애물'
+        # [TTC] 비상 브레이크
+        self.use_ttc = p('use_ttc', True).value
+        self.a_emerg = p('a_emerg', 0.8).value                  # 비상 감속도 [m/s^2]
+        # [B] 비켜 가는 모양 여러 개
+        self.trans_scales = list(p('trans_scales', [1.0]).value)   # 옆으로 옮기는 길이 배수 (예: [1.0, 1.6, 2.4]. 시뮬에서 이득 없고 계산 2배 → 기본 끔)
+        self.local_len_max = p('local_length_max', 3.0).value   # 속도에 따라 늘리는 local path 최대 길이 [m] (local_length와 같으면 끔)
+        self.w_speed = p('w_speed', 0.0).value                  # 비용: 그 경로로 낼 수 있는 속도가 낮을수록 (0이면 끔)
         self.dwa_dist = p('dwa_dist', 1.6).value                # 보조 후보(조향 궤적) 예측 거리 [m]
         self.rejoin_clear = p('rejoin_clear', 0.5).value        # 복귀점: 장애물에서 이만큼 떨어진 경로점
         self.rejoin_extra = p('rejoin_extra', 0.8).value        # 그 점에서 경로를 따라 더 앞으로
@@ -151,6 +173,12 @@ class RacelinePursuit(Node):
         self.v_cmd = 0.0              # 마지막으로 보낸 속도 (가속 제한용)
         self.min_gap = 9.0            # 주행 중 차체와 장애물 점 최소 간격 (완주 로그용)
         self.loop_ms = []             # 제어 한 번에 걸린 시간 [ms] (완주 로그용)
+        self.tracks = []              # [추적] [{'c': 중심(2,), 'v': 속도(2,), 'age': 프레임 수}]
+        self.track_time = None
+        self.scan_seq = 0             # 라이다 받은 횟수 (새 스캔일 때만 추적 갱신)
+        self.track_seq = -1
+        self.n_moving_log = 0         # 로그: 움직이는 장애물을 본 횟수
+        self.ttc_count = 0            # 로그: TTC 브레이크가 속도를 줄인 횟수
 
         self.create_timer(1.0 / self.rate, self._control)
         self.create_timer(1.0, self._publish_plan)
@@ -242,12 +270,77 @@ class RacelinePursuit(Node):
         """라이다 점 → (base_link 점, map 점, 장애물인가). 가까운 점만, 최대 300개."""
         ob = self.scan_pts if self.scan_pts is not None else np.empty((0, 2))
         if len(ob):
-            ob = ob[np.hypot(ob[:, 0], ob[:, 1]) < max(self.local_len, self.dwa_dist) + 0.8]
+            ob = ob[np.hypot(ob[:, 0], ob[:, 1]) < max(self.local_len_max, self.local_len, self.dwa_dist) + 0.8]
             if len(ob) > 300:
                 ob = ob[::int(math.ceil(len(ob) / 300))]
         c, s = math.cos(yaw), math.sin(yaw)
         pm = np.column_stack([x + c * ob[:, 0] - s * ob[:, 1], y + s * ob[:, 0] + c * ob[:, 1]])
         return ob, pm, ~self._is_wall(pm)
+
+    # ------------------------------------------------------------------ [추적] 다른 리모
+    def _track(self, pm, is_obs):
+        """장애물 점(지도에 없던 점)을 덩어리로 묶고 이전 프레임과 이어 붙여 속도를 추정한다.
+        반환: 점마다 속도 (N,2) [m/s] (벽 점과 멈춘 덩어리는 0)."""
+        vel = np.zeros((len(pm), 2))
+        idx = np.where(is_obs)[0]
+        if not self.use_tracking or len(idx) == 0:
+            if self.scan_seq != self.track_seq:
+                self.tracks = []
+            return vel
+        # 새 라이다 스캔일 때만 갱신 (같은 스캔을 다시 쓰면 로봇이 움직인 만큼 가짜 속도가 생긴다)
+        fresh = self.scan_seq != self.track_seq
+        now = self.get_clock().now()
+        dt = (now - self.track_time).nanoseconds * 1e-9 if (fresh and self.track_time is not None) else 0.0
+        if fresh:
+            self.track_seq = self.scan_seq
+            self.track_time = now
+        # 라이다 점은 각도 순서 → 이웃 점이 cluster_gap보다 멀면 끊는다
+        q = pm[idx]
+        cut = np.where(np.hypot(*(np.diff(q, axis=0)).T) > self.cluster_gap)[0] + 1
+        groups = np.split(np.arange(len(idx)), cut)
+        new_tracks = []
+        used = set()
+        for g in groups:
+            if len(g) < 3:                 # 점 1~2개짜리는 잡음 → 멈춘 장애물로만 취급
+                continue
+            c = q[g].mean(axis=0)
+            best, bd = None, self.track_gate
+            for k, tr in enumerate(self.tracks):
+                d = float(np.hypot(*(c - tr['c'])))
+                if k not in used and d < bd:
+                    best, bd = k, d
+            if best is not None:
+                tr = self.tracks[best]
+                used.add(best)
+                if fresh and dt > 1e-3:
+                    # 이동량 = 지금 점마다 이전 프레임의 가장 가까운 점까지 벡터의 중앙값
+                    # (중심 이동은 지나가면서 새 면이 보이기만 해도 생기므로 쓰지 않는다)
+                    prev = tr['pts']
+                    dd = q[g][:, None, :] - prev[None, :, :]
+                    nn = np.argmin(np.hypot(dd[..., 0], dd[..., 1]), axis=1)
+                    meas = np.median(dd[np.arange(len(g)), nn], axis=0) / dt
+                    v = meas if tr['age'] == 0 else 0.6 * tr['v'] + 0.4 * meas   # 지수 평균 (흔들림 억제)
+                    # 일관성: 측정 속도가 적당하고(v_moving~v_obj_max) 평균과 방향이 비슷해야 연속 카운트 +1
+                    sm, sv = float(np.hypot(*meas)), float(np.hypot(*v))
+                    cosang = float(np.dot(meas, v)) / max(sm * sv, 1e-6)
+                    ok = self.v_moving < sm < self.v_obj_max and cosang > 0.7
+                    if sm >= self.v_obj_max:     # 덩어리가 끊기거나 합쳐진 것 → 속도 초기화
+                        v = np.zeros(2)
+                    nt = {'c': c, 'v': v, 'age': tr['age'] + 1, 'run': tr.get('run', 0) + 1 if ok else 0, 'pts': q[g]}
+                else:
+                    nt = tr                                                # 같은 스캔 → 그대로
+            else:
+                nt = {'c': c, 'v': np.zeros(2), 'age': 0, 'run': 0, 'pts': q[g]}
+            new_tracks.append(nt)
+            spd = float(np.hypot(*nt['v']))
+            if nt.get('run', 0) >= self.moving_frames and spd > self.v_moving and len(g) <= 60:   # 큰 덩어리(벽 조각)는 제외
+                vel[idx[g]] = nt['v']
+                self.n_moving_log += 1
+                self.get_logger().info(f'움직이는 장애물 ({spd:.2f} m/s, 중심 {c[0]:.1f},{c[1]:.1f})',
+                                       throttle_duration_sec=1.0)
+        if fresh:
+            self.tracks = new_tracks
+        return vel
 
     def _publish_plan(self):
         msg = Path()
@@ -287,6 +380,7 @@ class RacelinePursuit(Node):
         c, s = math.cos(oyaw), math.sin(oyaw)
         self.scan_pts = np.column_stack([ox + c * lx - s * ly, oy + s * lx + c * ly])
         self.last_scan = self.get_clock().now()
+        self.scan_seq += 1
 
     # ------------------------------------------------------------------ 경로 진행
     def _update_index(self, x, y):
@@ -416,7 +510,8 @@ class RacelinePursuit(Node):
         if len(ob):     # 차체와 가장 가까운 장애물 점 (기록용)
             here = self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), ob[is_obs]) if is_obs.any() else 9.0
             self.min_gap = min(self.min_gap, here)
-        res = self._local_plan(x, y, yaw, ob, pm, is_obs)
+        vel = self._track(pm, is_obs)
+        res = self._local_plan(x, y, yaw, ob, pm, is_obs, vel)
         if res is None:
             return None
         kind, a, d_sel, info = res
@@ -431,46 +526,94 @@ class RacelinePursuit(Node):
             # [D] local path를 따라 미리 본 허용 속도 (곡률, 장애물 옆 간격)
             v_target = min(v_target, self._preview_speed(a, info))
             steer, v = self._pure_pursuit(a, x, y, yaw, v_target)
+        # [TTC] 지금 명령대로 가면 어디서 닿나 → 그 전에 멈출 수 있는 속도로 제한
+        if self.use_ttc and len(pm):
+            v_safe = self._ttc_speed(x, y, yaw, v, steer, pm, vel)
+            if v_safe < v:
+                self.ttc_count += 1
+                self.get_logger().warn(f'TTC 브레이크: {v:.2f} → {v_safe:.2f} m/s', throttle_duration_sec=1.0)
+                v = v_safe
         # [D] 가속만 제한 (감속은 바로 반영)
         v = min(v, max(self.v_cmd, 0.0) + self.a_long_max / self.rate)
         return v, steer, kind, d_sel
 
-    def _local_plan(self, x, y, yaw, ob, pm, is_obs):
+    def _ttc_speed(self, x, y, yaw, v, steer, pm, vel):
+        """[TTC] 지금 (v, steer)로 굴린 궤적에서 차체가 점에 처음 닿는 거리 s_c (여유 0) → 멈출 수 있는 속도.
+        움직이는 점은 그 거리에 도달하는 시각의 위치로 옮겨서 본다."""
+        horizon = v * v / (2.0 * self.a_emerg) + 0.3          # 정지거리 + 여유
+        s = np.arange(0.05, horizon + 1e-6, 0.05)
+        k = math.tan(steer) / self.wheelbase
+        th = yaw + k * s
+        if abs(k) > 1e-6:
+            tx = x + (np.sin(th) - math.sin(yaw)) / k
+            ty = y - (np.cos(th) - math.cos(yaw)) / k
+        else:
+            tx, ty = x + s * math.cos(yaw), y + s * math.sin(yaw)
+        tt = np.minimum(s / max(v, 0.2), self.track_horizon)
+        d = self._box_dist(tx, ty, th, pm, vel, tt).min(axis=1)
+        hit = np.where(d < 0.0)[0]
+        if len(hit) == 0:
+            return v
+        s_c = float(s[hit[0]])
+        return math.sqrt(2.0 * self.a_emerg * max(s_c - 0.05, 0.0))
+
+    def _local_plan(self, x, y, yaw, ob, pm, is_obs, vel=None):
         """로컬 경로 생성 (매 주기). 반환 ('offset', 경로(M,2), d, 자세별 장애물 간격(M,)) / ('steer', 조향, 0, 여유) / None.
         1순위 후보: raceline 오프셋 경로. d(s)는 현재 횡오프셋 d0에서 목표 d_t까지 부드럽게(smoothstep) 옮긴 뒤 유지.
         충돌 검사와 경로 비용(여유)은 벽+장애물 모든 점 (벽에 붙지 않게, 기존과 같음).
         [A] 속도 제한(장애물 옆 간격)에만 장애물 점만 쓴다 → 벽 옆에서 쓸데없이 감속하지 않음.
         끝까지 안전한 오프셋 후보가 없을 때만 2순위 후보(S자 조향 궤적, 복귀 목표는 raceline 위)를 쓴다."""
         targets = np.round(np.arange(-self.d_max, self.d_max + 1e-6, self.d_step), 3)
-        ref, tang, nrm, d0 = self._reference(x, y, self.local_len)
+        # [B] 보는 거리: 빠를수록 길게 (local_length ~ local_length_max)
+        length = min(self.local_len_max, max(self.local_len, 1.0 + 2.5 * max(self.v_cmd, 0.0)))
+        ref, tang, nrm, d0 = self._reference(x, y, length)
         sl = np.arange(len(ref)) * 0.1
         heading = np.arctan2(tang[:, 1], tang[:, 0])
         n_obs = int(is_obs.sum())
         far = np.full(len(ref), 5.0)
-        best = None                  # 끝까지 안 막힌 후보 중 비용 최소
-        for d_t in targets:
-            # 옮기는 양이 클수록 길게 (smoothstep 최대 곡률 6·Δd/T² ≤ 1.5 → LIMO가 돌 수 있게)
-            trans = max(self.trans_min, math.sqrt(4.0 * abs(d_t - d0)))
-            r = np.clip(sl / trans, 0.0, 1.0)
-            d = d0 + (d_t - d0) * (3 * r ** 2 - 2 * r ** 3)       # smoothstep
-            path = ref + nrm * d[:, None]
-            gap, gap_all = far, far
-            if len(pm):
-                # 지금 차 위치부터 전부 검사 (옆에 붙은 장애물도 보이게)
-                dist = self._box_dist(path[:, 0], path[:, 1], heading, pm)     # (자세, 점)
-                hit = bool((dist.min(axis=1) < self.margin).any())             # 벽이든 장애물이든 닿으면 못 씀
-                if d_t == 0.0:
-                    self.raceline_blocked = hit
-                if hit:
-                    continue
-                gap_all = dist.min(axis=1)                                     # 벽 포함 (경로 비용용)
-                if n_obs:
-                    gap = dist[:, is_obs].min(axis=1)                         # 자세별 장애물 간격 (속도 제한용, 벽 제외)
-            clear = float(gap_all.min())
-            cost = (self.w_offset * abs(d_t) + self.w_change * abs(d_t - self.d_prev)
-                    + self.w_clear * max(0.0, self.clear_pref - clear) / self.clear_pref)
-            if best is None or cost < best[0]:
-                best = (cost, path, float(d_t), gap)
+        moving = vel is not None and len(vel) and bool(np.any(vel != 0.0))
+        # [추적] 각 자세에 도착하는 예상 시각 (움직이는 점을 그 시각 위치로 옮겨 검사)
+        tt = np.minimum(sl / max(self.v_cmd, 0.3), self.track_horizon) if moving else None
+
+        def evaluate(use_motion):
+            best = None                  # 끝까지 안 막힌 후보 중 비용 최소
+            for d_t in targets:
+                # 옮기는 양이 클수록 길게 (smoothstep 최대 곡률 6·Δd/T² ≤ 1.5 → LIMO가 돌 수 있게)
+                base = max(self.trans_min, math.sqrt(4.0 * abs(d_t - d0)))
+                scales = self.trans_scales if abs(d_t - d0) > 0.05 else [1.0]   # 옮길 게 없으면 모양 1개
+                for sc in scales:
+                    trans = base * sc
+                    r = np.clip(sl / trans, 0.0, 1.0)
+                    d = d0 + (d_t - d0) * (3 * r ** 2 - 2 * r ** 3)       # smoothstep
+                    path = ref + nrm * d[:, None]
+                    gap, gap_all = far, far
+                    if len(pm):
+                        # 지금 차 위치부터 전부 검사 (옆에 붙은 장애물도 보이게)
+                        if use_motion:
+                            dist = self._box_dist(path[:, 0], path[:, 1], heading, pm, vel, tt)
+                        else:
+                            dist = self._box_dist(path[:, 0], path[:, 1], heading, pm)  # (자세, 점)
+                        hit = bool((dist.min(axis=1) < self.margin).any())             # 벽이든 장애물이든 닿으면 못 씀
+                        if d_t == 0.0 and sc == scales[0]:
+                            self.raceline_blocked = hit
+                        if hit:
+                            continue
+                        gap_all = dist.min(axis=1)                                     # 벽 포함 (경로 비용용)
+                        if n_obs:
+                            gap = dist[:, is_obs].min(axis=1)                         # 자세별 장애물 간격 (속도 제한용, 벽 제외)
+                    clear = float(gap_all.min())
+                    cost = (self.w_offset * abs(d_t) + self.w_change * abs(d_t - self.d_prev)
+                            + self.w_clear * max(0.0, self.clear_pref - clear) / self.clear_pref)
+                    if self.w_speed > 0.0:        # [B] 이 경로로 낼 수 있는 속도가 낮으면 비용
+                        cost += self.w_speed * (1.0 - min(self._preview_speed(path, gap), self.v_max) / self.v_max)
+                    if best is None or cost < best[0]:
+                        best = (cost, path, float(d_t), gap)
+            return best
+
+        best = evaluate(moving)
+        if best is None and moving:
+            # 움직이는 리모 예측 때문에 다 막혔으면 지금 위치 기준으로 다시 (뒤따라가며 감속은 속도 제한/TTC가 담당)
+            best = evaluate(False)
         if best is None:
             # 끝까지 안전한 오프셋이 없음(코너 안 장애물, 좁은 틈 등) → 보조 후보: 조향 궤적
             res = self._steer_candidates(x, y, yaw, ob, is_obs)
@@ -580,10 +723,14 @@ class RacelinePursuit(Node):
         th = np.cumsum(k * ds)
         return np.cumsum(np.cos(th) * ds), np.cumsum(np.sin(th) * ds), th
 
-    def _box_dist(self, tx, ty, th, obs):
-        """궤적 자세(P)마다 차체 사각형과 점(N) 사이 거리 (P,N) [m]. 음수면 사각형 안(충돌)."""
+    def _box_dist(self, tx, ty, th, obs, vel=None, tt=None):
+        """궤적 자세(P)마다 차체 사각형과 점(N) 사이 거리 (P,N) [m]. 음수면 사각형 안(충돌).
+        vel(N,2)·tt(P,)가 있으면 점을 자세별 도착 시각 위치(점 + 속도·시각)로 옮겨서 잰다."""
         dx = obs[None, :, 0] - tx[:, None]
         dy = obs[None, :, 1] - ty[:, None]
+        if vel is not None and tt is not None:
+            dx = dx + vel[None, :, 0] * tt[:, None]
+            dy = dy + vel[None, :, 1] * tt[:, None]
         c, s = np.cos(th)[:, None], np.sin(th)[:, None]
         lx = np.abs(c * dx + s * dy) - self.half_len     # 차체 좌표로 옮긴 뒤 사각형 밖으로 얼마나 떨어졌나
         ly = np.abs(-s * dx + c * dy) - self.half_wid
@@ -659,7 +806,8 @@ class RacelinePursuit(Node):
         if self.loop_ms:
             ms = np.array(self.loop_ms)
             self.get_logger().info(f'장애물 최소 간격(라이다 기준) {self.min_gap * 100:.1f} cm, 제어 계산 평균 {ms.mean():.1f} ms '
-                                   f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms)')
+                                   f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms), '
+                                   f'TTC 감속 {self.ttc_count}회, 움직이는 장애물 감지 {self.n_moving_log}회')
 
 
 def main():
