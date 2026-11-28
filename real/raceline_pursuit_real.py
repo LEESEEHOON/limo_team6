@@ -89,6 +89,11 @@ class RacelinePursuit(Node):
         self.output = p('output', 'ackermann').value        # ackermann: /limo/ack_cmd | twist: /cmd_vel (시뮬 테스트용)
         self.ack_topic = p('ack_topic', '/limo/ack_cmd').value
         self.scan_topic = p('scan_topic', '/scan').value    # 라이다 launch를 켠 뒤 ros2 topic list로 확인해서 맞출 것
+        self.odom_frame = p('odom_frame', 'odom').value         # SLAM이 map→(이 프레임)을 낸다
+        self.jump_dist = p('jump_dist', 1.0).value              # SLAM 위치가 한 번에 이보다 많이 바뀌면 무시 [m]
+        self.jump_yaw = p('jump_yaw', 0.5).value                # 〃 방향 [rad]
+        self.mo_good = None
+        self.n_jump = 0
         self.scan_timeout = p('scan_timeout', 0.5).value    # 이 시간 동안 라이다가 안 오면 정지 [s]
         self.wheelbase = p('wheelbase', 0.20).value         # LIMO 축거 200 mm (시뮬은 0.24)
         self.max_steer = p('max_steer', 0.40).value        # 실제 한계 0.42보다 살짝 안쪽
@@ -133,6 +138,7 @@ class RacelinePursuit(Node):
         # [베르스타펜] B: 장애물(벽 제외) 옆은 차폭 하나 남기듯 여유를 더 두고 지나감 (속도는 안 줄임)
         self.pass_margin = p('pass_margin', 0.06).value        # 장애물 옆에 이만큼 더 띄우는 걸 선호 [m] (비용, 막지는 않음)
         self.w_pass = p('w_pass', 0.5).value                    # 그 비용 크기
+        self.w_merge = p('w_merge', 1.0).value                  # 옆에 차가 있는 쪽으로 차선 옮기기 비용 (추월 마무리)
         # [베르스타펜] C: 급회피 중이라도 옆이 넉넉하면 v_avoid에 묶이지 않고 코너 한계 속도까지
         self.steer_fast = p('steer_fast', False).value
         self.w_inside = p('w_inside', 0.5).value                # 비용: 다가오는 코너의 바깥쪽으로 추월 (F1처럼 안쪽 선호)
@@ -459,11 +465,33 @@ class RacelinePursuit(Node):
         d0 = float(np.dot([x - ref[0, 0], y - ref[0, 1]], nrm[0]))
         return ref, tang, nrm, d0
 
+    def _pose(self):
+        """map→base_link = (SLAM의 map→odom) ∘ (바퀴+IMU의 odom→base_link).
+        [위치 튐 막기] SLAM이 잘못된 루프 클로징 등으로 map→odom을 한 번에 jump_dist(1.0 m) / jump_yaw(0.5 rad) 넘게 바꾸면
+        그 값은 버리고 직전의 map→odom을 계속 쓴다 (odom으로 이어서 달림). SLAM이 다시 원래 근처로 돌아오면 자동으로 다시 씀.
+        (시뮬 2바퀴 트래픽에서 SLAM 위치가 실제와 6 m 어긋나 트랙 밖으로 나간 일이 있었음)"""
+        mo = self._lookup('map', self.odom_frame)
+        ob = self._lookup(self.odom_frame, 'base_link')
+        if mo is None or ob is None:
+            return self._lookup('map', 'base_link')
+        if self.mo_good is not None:
+            dd = math.hypot(mo[0] - self.mo_good[0], mo[1] - self.mo_good[1])
+            dy = abs(math.atan2(math.sin(mo[2] - self.mo_good[2]), math.cos(mo[2] - self.mo_good[2])))
+            if dd > self.jump_dist or dy > self.jump_yaw:
+                self.n_jump += 1
+                self.get_logger().warn(f'SLAM 위치가 갑자기 {dd:.2f} m / {math.degrees(dy):.0f}° 튐 → 무시하고 odom으로 이어서 주행',
+                                       throttle_duration_sec=2.0)
+                mo = self.mo_good
+        self.mo_good = mo
+        c, s = math.cos(mo[2]), math.sin(mo[2])
+        return (mo[0] + c * ob[0] - s * ob[1], mo[1] + s * ob[0] + c * ob[1],
+                math.atan2(math.sin(mo[2] + ob[2]), math.cos(mo[2] + ob[2])))
+
     # ------------------------------------------------------------------ 제어
     def _control(self):
         if self.finished:
             return
-        pose = self._lookup('map', 'base_link')
+        pose = self._pose()
         if pose is None:
             self.get_logger().info('map→base_link TF 대기 중...', throttle_duration_sec=2.0)
             return
@@ -654,6 +682,14 @@ class RacelinePursuit(Node):
         k_ahead = float(cross_t.sum()) / max(sl[-1], 1e-6) if len(cross_t) else 0.0
         inside = 0.0 if abs(k_ahead) < 0.3 else math.copysign(1.0, k_ahead)
 
+        # [베르스타펜] 추월 마무리: 차 옆(앞 0.3 m ~ 뒤 0.5 m, 옆 0.5 m 안)에 장애물이 있으면 그쪽으로 차선을 옮기지 않는다
+        # (경로 계획은 장애물이 멈춰 있다고 보므로, 나란히 가는 상대 앞으로 일찍 끼어들면 상대가 따라와서 닿을 수 있음)
+        side_l = side_r = False
+        if self.w_merge > 0.0 and n_obs:
+            so = ob[is_obs]
+            near = (so[:, 0] > -0.5) & (so[:, 0] < 0.3) & (np.abs(so[:, 1]) < 0.5) & (np.abs(so[:, 1]) > 0.10)
+            side_l, side_r = bool((near & (so[:, 1] > 0)).any()), bool((near & (so[:, 1] < 0)).any())
+
         def evaluate(use_motion):
             """후보마다 (끝까지 비었나, 비용, 경로, d, 자세별 장애물 간격, 막힌 거리) 중 최선.
             끝까지 빈 후보가 있으면 그중 비용 최소. 없으면 '가장 멀리까지 빈' 후보(비용에 w_block)."""
@@ -699,6 +735,9 @@ class RacelinePursuit(Node):
                     # [베르스타펜] B: 장애물 옆을 margin+pass_margin보다 가깝게 지나는 만큼 비용 (막지는 않음)
                     if self.pass_margin > 0.0 and n_obs:
                         cost += self.w_pass * max(0.0, self.margin + self.pass_margin - float(gap.min())) / self.pass_margin
+                    # 추월 마무리: 옆 차가 있는 쪽(왼쪽 = d 증가)으로 옮기는 후보에 비용
+                    if (side_l and d_t - self.d_prev > 0.05) or (side_r and d_t - self.d_prev < -0.05):
+                        cost += self.w_merge
                     # [레이싱] F1 '한 번만 움직이기': 피하던 방향을 반대쪽으로 바꾸지 않게 (지그재그 방지)
                     if self.d_prev * d_t < -1e-6:
                         cost += self.w_side
@@ -934,7 +973,7 @@ class RacelinePursuit(Node):
                                    f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms), '
                                    f'TTC 감속 {self.ttc_count}회, 움직이는 장애물 감지 {self.n_moving_log}회')
             self.get_logger().info(f'늦은 브레이크 {self.n_late / self.rate:.1f} s, 급회피 {self.n_steer / self.rate:.1f} s, '
-                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회')
+                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, SLAM 튐 무시 {self.n_jump}회')
 
 
 def main():
