@@ -9,15 +9,25 @@
 | 폴더 | 내용 |
 | --- | --- |
 | `scripts/` | 시뮬 주행 코드 `raceline_pursuit.py`, 매핑하며 레이싱 라인 만드는 `build_raceline.py` |
-| `config/` | slam_toolbox 설정 (매핑 `mapper_params_online_async.yaml`, 위치추정 `mapper_params_localization.yaml`) |
+| `config/` | slam_toolbox 설정 (매핑 `mapper_params_online_async.yaml`, 위치추정 `mapper_params_localization.yaml`), RViz 설정, nav2 설정 |
 | `raceline/` | 시뮬에서 만든 레이싱 라인 `q1_raceline.csv`와 그림 |
+| `raceline_tool/Raceline-Optimization/` | 레이싱 라인 최적화 도구 (최소 곡률). 시험 때 쓰던 그대로 (`params/f110.ini`, `main_globaltraj_f110.py` 수정본 포함) |
+| `docker/` | 시뮬 컨테이너 만들기·실행 스크립트 (`docker.sh`, `run_sim.sh`, `sim.sh`, `teleop.sh`, `auto_start.sh`) |
+| `launch/` | `sim.launch.py` |
 | `worlds/` | 시뮬 맵: `ifac_roboracer`(장애물 없음), `ifac_roboracer_obstacles_1`, `ifac_roboracer_obstacles_3`, 연습용 `practice3_q1/q2` |
 | `commands/` | 시험 대비 명령어 메모 (`Q1Q2_명령어.txt`, `Q1_대비_연습.txt`) |
-| `tools/` | 시뮬 테스트 도구 (위치 기록 `pose_rec.py`, 장애물 간격 `min_gap.py`, 오프라인 시뮬, 그래프, 연습 트랙 생성, 자동 실행 스크립트) |
+| `tools/` | 시뮬 테스트 도구 (위치 기록 `pose_rec.py`, 장애물 간격 `min_gap.py`, 오프라인 시뮬, 그래프, 연습 트랙 생성, 자동 실행 스크립트, 예전 버전 `*_old`, `raceline_pursuit_narrowtry.py`) |
 | `real_test/` | 실물용 코드(`../real/`)를 시뮬에서 검증할 때 쓴 스크립트 (움직이는 상자 `mover.py`/`mover.sdf`, 간격 측정 `mg.py`/`mgmove.py`, 자동 비교 `rtest*.sh`) |
 
-레이싱 라인 최적화 도구(Raceline-Optimization)는 용량이 커서(약 24 MB) 넣지 않았다.
-노트북의 `ws_limo_humble/src/limo_ros2/limo_slam/raceline_tool/Raceline-Optimization`에 있다.
+실행 로그, 주행 궤적 기록, 그림, 매핑 결과 지도, 최적화 실행 결과(`outputs/`)는 기록이라 넣지 않았다.
+
+### 레이싱 라인 최적화 도구 쓰기
+- `build_raceline.py`는 `limo_slam/raceline_tool/Raceline-Optimization`(원래 위치)에서 이 도구를 찾고,
+  시뮬 컨테이너의 파이썬 환경 `/opt/raceline/venv/bin/python`으로 실행한다.
+- 새 컴퓨터에서는 `raceline_tool/Raceline-Optimization`을 원래 위치에 두고,
+  `python3 -m venv /opt/raceline/venv` 후 `/opt/raceline/venv/bin/pip install -r requirements.txt`로 환경을 만든다.
+- 실물 리모에는 이 도구가 없어서 `real/build_raceline_real.py`는 중앙선으로 대체해 저장한다(정상).
+  최적 라인이 필요하면 노트북에서 만들어 csv만 리모로 옮긴다.
 
 ## 시뮬 실행 (원래 쓰던 순서)
 
