@@ -43,6 +43,7 @@ def odom(m):
     q = m.pose.pose.orientation
     st['p'] = (m.pose.pose.position.x, m.pose.pose.position.y,
                math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+    st['z'] = m.pose.pose.position.z
 
 
 n.create_subscription(Odometry, f'/{ns}/odom', odom, 10)
@@ -61,7 +62,7 @@ def tick():
         return
     now = n.get_clock().now().nanoseconds * 1e-9
     x, y, yaw = st['p']
-    out.write(f'{now:.2f},{x:.3f},{y:.3f},{yaw:.3f}\n'); out.flush()
+    out.write(f'{now:.2f},{x:.3f},{y:.3f},{yaw:.3f},{st.get("z", 0.0):.3f}\n'); out.flush()   # 5번째 열: 높이 (바닥 뚫고 빠지는지 확인용)
     r = robot()
     if not st['go']:
         if r is not None:

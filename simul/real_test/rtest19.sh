@@ -49,7 +49,7 @@ for SC in "${SCEN[@]}"; do IFS='|' read SN MOVERS EXTRA <<< "$SC"
   for M in $MOVERS; do IFS=: read NM MD SP OF S0 <<< "$M"
     sed "s#<model name=\"mover\">#<model name=\"$NM\">#; s#/mover<#/$NM<#" $R/mover.sdf > $L/$NM.sdf
     read X Y YW <<< "$(python3 $R/race_spawn.py $RL $S0 $OF)"
-    ros2 run gazebo_ros spawn_entity.py -file $L/$NM.sdf -entity $NM -x $X -y $Y -z 0.02 -Y $YW > $L/spawn_$NM.log 2>&1
+    timeout 60 ros2 run gazebo_ros spawn_entity.py -file $L/$NM.sdf -entity $NM -x $X -y $Y -z 0.02 -Y $YW > $L/spawn_$NM.log 2>&1
     python3 -u $R/race_mover.py $RL $L/mv_${NM}_$T.csv $NM $MD $SP $OF $GRID > $L/mv_${NM}_$T.log 2>&1 & pids+=($!)
   done
   run_lap $T python3 -u ${CMD[$K]} $EXTRA

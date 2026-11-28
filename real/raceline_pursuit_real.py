@@ -131,7 +131,8 @@ class RacelinePursuit(Node):
         self.corner_follow = p('corner_follow', False).value
         self.corner_trigger = p('corner_trigger', 0.8).value    # 코너 안에서의 steer_trigger [m]
         # [베르스타펜] B: 장애물(벽 제외) 옆은 차폭 하나 남기듯 여유를 더 두고 지나감 (속도는 안 줄임)
-        self.pass_margin = p('pass_margin', 0.0).value         # 장애물 점에만 더하는 여유 [m]
+        self.pass_margin = p('pass_margin', 0.06).value        # 장애물 옆에 이만큼 더 띄우는 걸 선호 [m] (비용, 막지는 않음)
+        self.w_pass = p('w_pass', 0.5).value                    # 그 비용 크기
         # [베르스타펜] C: 급회피 중이라도 옆이 넉넉하면 v_avoid에 묶이지 않고 코너 한계 속도까지
         self.steer_fast = p('steer_fast', False).value
         self.w_inside = p('w_inside', 0.5).value                # 비용: 다가오는 코너의 바깥쪽으로 추월 (F1처럼 안쪽 선호)
@@ -643,7 +644,6 @@ class RacelinePursuit(Node):
         sl = np.arange(len(ref)) * 0.1
         heading = np.arctan2(tang[:, 1], tang[:, 0])
         n_obs = int(is_obs.sum())
-        thr = self.margin + self.pass_margin * is_obs.astype(float)     # 점마다 닿았다고 보는 거리 (B)
         far = np.full(len(ref), 5.0)
         moving = vel is not None and len(vel) and bool(np.any(vel != 0.0))
         # [추적] 각 자세에 도착하는 예상 시각 (움직이는 점을 그 시각 위치로 옮겨 검사)
@@ -676,8 +676,8 @@ class RacelinePursuit(Node):
                         else:
                             dist = self._box_dist(path[:, 0], path[:, 1], heading, pm)  # (자세, 점)
                         dmin = dist.min(axis=1)
-                        # 벽은 margin, 장애물 점은 margin + pass_margin (B)
-                        blocked = (dist < thr[None, :]).any(axis=1)
+                        # 닿는 기준은 벽·장애물 모두 margin. pass_margin은 아래 비용으로만 (B: 넓은 틈이 있으면 그쪽, 틈이 하나뿐이면 그대로 통과)
+                        blocked = dmin < self.margin
                         if d_t == 0.0 and sc == scales[0]:
                             self.raceline_blocked = bool(blocked.any())
                         if blocked.any():
@@ -696,6 +696,9 @@ class RacelinePursuit(Node):
                     clear = float(gap_all.min())
                     cost = (self.w_offset * abs(d_t) + self.w_change * abs(d_t - self.d_prev)
                             + self.w_clear * max(0.0, self.clear_pref - clear) / self.clear_pref)
+                    # [베르스타펜] B: 장애물 옆을 margin+pass_margin보다 가깝게 지나는 만큼 비용 (막지는 않음)
+                    if self.pass_margin > 0.0 and n_obs:
+                        cost += self.w_pass * max(0.0, self.margin + self.pass_margin - float(gap.min())) / self.pass_margin
                     # [레이싱] F1 '한 번만 움직이기': 피하던 방향을 반대쪽으로 바꾸지 않게 (지그재그 방지)
                     if self.d_prev * d_t < -1e-6:
                         cost += self.w_side
