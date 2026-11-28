@@ -127,6 +127,13 @@ class RacelinePursuit(Node):
         self.wait_max = p('wait_max', 3.0).value                # 막혀서 기다리다 이 시간이 지나면 그때는 후진 [s]
         self.w_block = p('w_block', 2.0).value                  # 비용: 끝까지 안 비어 있는 경로 (안 비어 있는 길이 1 m당)
         self.w_side = p('w_side', 0.6).value                    # 비용: 피하는 방향을 반대쪽으로 바꿈 (F1 '한 번만 움직이기')
+        # [베르스타펜] A: 코너 안에서는 억지로 S자 급회피를 시작하지 않고 따라가다가 출구/직선에서 추월
+        self.corner_follow = p('corner_follow', False).value
+        self.corner_trigger = p('corner_trigger', 0.8).value    # 코너 안에서의 steer_trigger [m]
+        # [베르스타펜] B: 장애물(벽 제외) 옆은 차폭 하나 남기듯 여유를 더 두고 지나감 (속도는 안 줄임)
+        self.pass_margin = p('pass_margin', 0.0).value         # 장애물 점에만 더하는 여유 [m]
+        # [베르스타펜] C: 급회피 중이라도 옆이 넉넉하면 v_avoid에 묶이지 않고 코너 한계 속도까지
+        self.steer_fast = p('steer_fast', False).value
         self.w_inside = p('w_inside', 0.5).value                # 비용: 다가오는 코너의 바깥쪽으로 추월 (F1처럼 안쪽 선호)
         # [A] 벽 지도
         self.wall_map_path = p('wall_map', '').value or os.path.join(HERE, 'maps', 'q1_grid.npz')
@@ -567,8 +574,14 @@ class RacelinePursuit(Node):
             # 보조 조향 궤적: 좁은 곳을 빠져나가는 중이라 천천히
             clear = info
             scale = min(1.0, max(0.0, (clear - self.margin) / (self.clear_pref - self.margin)))
-            v_target = max(self.v_min, min(v_target, self.v_avoid) * (0.6 + 0.4 * scale))
+            v_slow = min(v_target, self.v_avoid) * (0.6 + 0.4 * scale)
             steer = a
+            if self.steer_fast:
+                # C: 옆 여유가 clear_pref보다 10 cm 이상 넉넉하면 raceline 속도까지, 단 지금 조향의 횡가속도 한계 안
+                wide = min(1.0, max(0.0, (clear - self.clear_pref) / 0.10))
+                v_turn = math.sqrt(self.a_lat_max * self.wheelbase / max(math.tan(abs(steer)), 1e-3))
+                v_slow = max(v_slow, min(v_target, v_turn, v_slow + (v_target - v_slow) * wide))
+            v_target = max(self.v_min, v_slow)
             v = max(self.v_min, v_target * (1.0 - 0.3 * abs(steer) / self.max_steer))
         else:
             # [D] local path를 따라 미리 본 허용 속도 (곡률, 장애물 옆 간격)
@@ -630,6 +643,7 @@ class RacelinePursuit(Node):
         sl = np.arange(len(ref)) * 0.1
         heading = np.arctan2(tang[:, 1], tang[:, 0])
         n_obs = int(is_obs.sum())
+        thr = self.margin + self.pass_margin * is_obs.astype(float)     # 점마다 닿았다고 보는 거리 (B)
         far = np.full(len(ref), 5.0)
         moving = vel is not None and len(vel) and bool(np.any(vel != 0.0))
         # [추적] 각 자세에 도착하는 예상 시각 (움직이는 점을 그 시각 위치로 옮겨 검사)
@@ -662,7 +676,8 @@ class RacelinePursuit(Node):
                         else:
                             dist = self._box_dist(path[:, 0], path[:, 1], heading, pm)  # (자세, 점)
                         dmin = dist.min(axis=1)
-                        blocked = dmin < self.margin                                   # 벽이든 장애물이든 닿는 자세
+                        # 벽은 margin, 장애물 점은 margin + pass_margin (B)
+                        blocked = (dist < thr[None, :]).any(axis=1)
                         if d_t == 0.0 and sc == scales[0]:
                             self.raceline_blocked = bool(blocked.any())
                         if blocked.any():
@@ -704,7 +719,8 @@ class RacelinePursuit(Node):
                 best = b2
         self.s_free = None
         # [레이싱] 한 번 급회피를 시작하면 앞이 확실히 트일 때까지 밀고 간다 (급회피↔오프셋을 오가다 멈추면 뒤차에 받힘)
-        trig = self.steer_trigger + (self.steer_hold if self.kind_prev == 'steer' else 0.0)
+        trig = (self.corner_trigger if (self.corner_follow and inside != 0.0) else self.steer_trigger)
+        trig += self.steer_hold if self.kind_prev == 'steer' else 0.0
         if best is None or (not best[5] and best[4] < trig):
             # 막힌 곳이 코앞(steer_trigger 안) → 급회피 후보: 조향 궤적 (복귀 목표는 막힌 구간 뒤 raceline 위)
             res = self._steer_candidates(x, y, yaw, ob, is_obs)

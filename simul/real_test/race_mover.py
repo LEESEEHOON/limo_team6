@@ -3,6 +3,8 @@
 #  cruise : 레이싱 라인(+오프셋)을 일정 속도로 계속 주행
 #  brake  : cruise로 가다가 우리 로봇이 뒤 1.0 m 안에 오면 급정거 1 s → 0.3 m/s 후진 1 s → 다시 출발 (한 번만)
 #  defend : cruise로 가다가 우리 로봇이 뒤 1.5 m 안에 오면 우리 쪽으로 차선을 옮겨 막음 (다른 팀 코드를 못 믿는 상황)
+#  weave  : 오프셋을 ±0.25 m, 주기 3 s로 좌우로 흔들며 주행 (불안정한 다른 팀 코드)
+#  속도 0  : 그 자리에 멈춰 있는 고장 차
 import sys, math, numpy as np, rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -90,6 +92,8 @@ def tick():
         if behind < 1.5 and abs(side) > 0.1:
             want = float(np.clip(side, -0.3, 0.3))     # 우리 쪽 차선으로 옮겨 막기
         st['off'] += float(np.clip(want - st['off'], -0.02, 0.02))   # 초당 0.4 m 정도로 천천히 옮김
+    if mode == 'weave':
+        st['off'] = off0 + 0.25 * math.sin(2 * math.pi * now / 3.0)
     off = float(np.clip(st['off'], -lim_r[i], lim_l[i]))
     j = (i + (3 if v >= 0 else -3)) % len(rl)
     k = (i + 3) % len(rl)
