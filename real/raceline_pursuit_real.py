@@ -316,7 +316,7 @@ class RacelinePursuit(Node):
         return ob, pm, ~self._is_wall(pm)
 
     # ------------------------------------------------------------------ [추적] 다른 리모
-    def _track(self, pm, is_obs):
+    def _track(self, ob, pm, is_obs):
         """장애물 점(지도에 없던 점)을 덩어리로 묶고 이전 프레임과 이어 붙여 속도를 추정한다.
         반환: 점마다 속도 (N,2) [m/s] (벽 점과 멈춘 덩어리는 0)."""
         vel = np.zeros((len(pm), 2))
@@ -327,13 +327,20 @@ class RacelinePursuit(Node):
             return vel
         # 새 라이다 스캔일 때만 갱신 (같은 스캔을 다시 쓰면 로봇이 움직인 만큼 가짜 속도가 생긴다)
         fresh = self.scan_seq != self.track_seq
-        now = self.get_clock().now()
-        dt = (now - self.track_time).nanoseconds * 1e-9 if (fresh and self.track_time is not None) else 0.0
+        # odom 기준(라이다 찍은 순간 위치)으로 계산. 없으면 예전처럼 map 기준
+        so = getattr(self, 'scan_odom', None)
+        if so is not None:
+            now_t = self.scan_stamp
+            cc, ss = math.cos(so[2]), math.sin(so[2])
+            q = np.column_stack([so[0] + cc * ob[idx, 0] - ss * ob[idx, 1], so[1] + ss * ob[idx, 0] + cc * ob[idx, 1]])
+        else:
+            now_t = self.get_clock().now().nanoseconds * 1e-9
+            q = pm[idx]
+        dt = (now_t - self.track_time) if (fresh and self.track_time is not None) else 0.0
         if fresh:
             self.track_seq = self.scan_seq
-            self.track_time = now
+            self.track_time = now_t
         # 라이다 점은 각도 순서 → 이웃 점이 cluster_gap보다 멀면 끊는다
-        q = pm[idx]
         cut = np.where(np.hypot(*(np.diff(q, axis=0)).T) > self.cluster_gap)[0] + 1
         groups = np.split(np.arange(len(idx)), cut)
         new_tracks = []
@@ -372,7 +379,11 @@ class RacelinePursuit(Node):
             new_tracks.append(nt)
             spd = float(np.hypot(*nt['v']))
             if nt.get('run', 0) >= self.moving_frames and spd > self.v_moving and len(g) <= 60:   # 큰 덩어리(벽 조각)는 제외
-                vel[idx[g]] = nt['v']
+                v_out = nt['v']
+                if so is not None and self.mo_good is not None:    # odom 기준 속도 → map 기준으로 회전
+                    cm, sm_ = math.cos(self.mo_good[2]), math.sin(self.mo_good[2])
+                    v_out = np.array([cm * v_out[0] - sm_ * v_out[1], sm_ * v_out[0] + cm * v_out[1]])
+                vel[idx[g]] = v_out
                 self.n_moving_log += 1
                 self.get_logger().info(f'움직이는 장애물 ({spd:.2f} m/s, 중심 {c[0]:.1f},{c[1]:.1f})',
                                        throttle_duration_sec=1.0)
@@ -419,6 +430,17 @@ class RacelinePursuit(Node):
         self.scan_pts = np.column_stack([ox + c * lx - s * ly, oy + s * lx + c * ly])
         self.last_scan = self.get_clock().now()
         self.scan_seq += 1
+        # [추적] 라이다를 찍은 순간의 odom 위치 (SLAM 보정·계산 시각 차이로 멈춘 물체가 움직여 보이는 것 방지)
+        st = Time.from_msg(msg.header.stamp)
+        try:
+            tr = self.tf_buffer.lookup_transform(self.odom_frame, 'base_link', st, timeout=Duration(seconds=0.0))
+        except Exception:
+            tr = None
+        if tr is not None:
+            self.scan_odom = (tr.transform.translation.x, tr.transform.translation.y, yaw_from_quat(tr.transform.rotation))
+        else:
+            self.scan_odom = self._lookup(self.odom_frame, 'base_link')
+        self.scan_stamp = st.nanoseconds * 1e-9
 
     # ------------------------------------------------------------------ 경로 진행
     def _update_index(self, x, y):
@@ -594,7 +616,7 @@ class RacelinePursuit(Node):
         if len(ob):     # 차체와 가장 가까운 장애물 점 (기록용)
             here = self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), ob[is_obs]) if is_obs.any() else 9.0
             self.min_gap = min(self.min_gap, here)
-        vel = self._track(pm, is_obs)
+        vel = self._track(ob, pm, is_obs)
         res = self._local_plan(x, y, yaw, ob, pm, is_obs, vel)
         if res is None:
             return None
