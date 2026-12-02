@@ -1,0 +1,90 @@
+"""팀6 실물 LIMO 한 번에 켜기.
+
+  ros2 launch <limo_team6>/real/launch/team6.launch.py mode:=<모드> [인자:=값 ...]
+
+모드
+  map    bringup + SLAM(매핑) + build_raceline_real.py        → 한 바퀴 돌면 레이싱 라인/지도 저장 (Q1 앞부분)
+  drive  raceline_pursuit_real.py 만                          → map 을 켜 둔 채 다른 터미널에서 (Q1 주행)
+  race   bringup + SLAM(매핑) + raceline_pursuit_real.py      → 새로 켜서 바로 주행 (Q2). 매핑 때 출발한 자리·방향에 두고 시작
+  loc    bringup + SLAM(위치추정, maps/q1_map) + 주행          → race 와 같지만 저장한 지도를 씀. 역시 같은 자리·방향에서 시작
+
+인자 (기본값)
+  bringup:=true     false 면 wego teleop_launch.py 를 안 띄움 (이미 누가 띄웠을 때)
+  output:=ackermann ackermann → /limo/ack_cmd (LIMO2 PRO), twist → /cmd_vel (LIMO1)
+  v_max:=0.5        주행 최고 속도 [m/s]
+  laps:=1           주행 바퀴 수 (0 = 계속)
+  extra:=""         주행 코드에 더 넘길 값, 예: extra:="-p v_avoid:=0.6 -p steer_fast:=false"
+  slam_delay:=8.0   bringup 뒤 SLAM 을 켜기까지 기다리는 시간 [s] (EKF/odom TF 가 뜰 시간)
+
+끄기: Ctrl+C 한 번 → 이 launch 로 켠 것이 모두 꺼짐. 주행 코드는 꺼질 때 정지 명령을 보냄.
+"""
+import os
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction, TimerAction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # .../limo_team6/real
+MODES = ('map', 'drive', 'race', 'loc')
+
+
+def _float_str(s):
+    """'1' → '1.0' (주행 코드는 실수형 파라미터라 정수를 넣으면 에러)."""
+    float(s)
+    return s if ('.' in s or 'e' in s.lower()) else s + '.0'
+
+
+def _setup(context):
+    g = lambda k: LaunchConfiguration(k).perform(context)
+    mode = g('mode')
+    if mode not in MODES:
+        raise RuntimeError(f"mode:={mode} 는 없음. {', '.join(MODES)} 중 하나")
+    bringup = g('bringup').lower() == 'true' and mode != 'drive'
+    t0 = float(g('slam_delay')) if bringup else 0.0
+    acts = [LogInfo(msg=f'[team6] mode={mode} bringup={bringup} output={g("output")} v_max={g("v_max")} (코드 폴더 {REAL})')]
+
+    # 1) bringup: 라이다, 바퀴, IMU, EKF(odom TF), 카메라
+    if bringup:
+        acts.append(ExecuteProcess(cmd=['ros2', 'launch', 'wego', 'teleop_launch.py'], output='screen'))
+
+    # 2) SLAM
+    if mode in ('map', 'race'):
+        slam = Node(package='slam_toolbox', executable='async_slam_toolbox_node', name='slam_toolbox',
+                    output='screen', parameters=[os.path.join(REAL, 'mapper_params_online_async.yaml')])
+    elif mode == 'loc':
+        slam = Node(package='slam_toolbox', executable='localization_slam_toolbox_node', name='slam_toolbox',
+                    output='screen',
+                    parameters=[os.path.join(REAL, 'mapper_params_localization.yaml'),
+                                {'map_file_name': os.path.join(REAL, 'maps', 'q1_map')}])   # 리모마다 다른 경로 자동
+    else:
+        slam = None
+    if slam is not None:
+        acts.append(TimerAction(period=t0, actions=[slam]))
+
+    # 3) 매핑 기록 또는 주행
+    if mode == 'map':
+        acts.append(TimerAction(period=t0 + 5.0, actions=[
+            ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'build_raceline_real.py')],
+                           cwd=REAL, output='screen')]))
+    else:
+        cmd = ['python3', '-u', os.path.join(REAL, 'raceline_pursuit_real.py'), '--ros-args',
+               '-p', f'output:={g("output")}',
+               '-p', f'v_max:={_float_str(g("v_max"))}',
+               '-p', f'laps:={int(g("laps"))}'] + g('extra').split()
+        delay = 0.0 if mode == 'drive' else t0 + 8.0      # SLAM 이 map 프레임을 낼 시간
+        acts.append(TimerAction(period=delay, actions=[ExecuteProcess(cmd=cmd, cwd=REAL, output='screen')]))
+    return acts
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('mode', default_value='map', description=' | '.join(MODES)),
+        DeclareLaunchArgument('bringup', default_value='true'),
+        DeclareLaunchArgument('output', default_value='ackermann', description='ackermann | twist'),
+        DeclareLaunchArgument('v_max', default_value='0.5'),
+        DeclareLaunchArgument('laps', default_value='1'),
+        DeclareLaunchArgument('extra', default_value=''),
+        DeclareLaunchArgument('slam_delay', default_value='8.0'),
+        OpaqueFunction(function=_setup),
+    ])
