@@ -56,7 +56,9 @@ import os
 import time
 
 import numpy as np
+import signal
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
 from rclpy.duration import Duration
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
@@ -515,7 +517,11 @@ class RacelinePursuit(Node):
             return
         pose = self._pose()
         if pose is None:
-            self.get_logger().info('map→base_link TF 대기 중...', throttle_duration_sec=2.0)
+            if self.start_time is not None:     # 달리다가 위치를 잃으면 바로 정지 (마지막 명령으로 계속 달리지 않게)
+                self._stop()
+                self.get_logger().warn('위치(map→base_link) 끊김 → 정지 대기', throttle_duration_sec=2.0)
+            else:
+                self.get_logger().info('map→base_link TF 대기 중...', throttle_duration_sec=2.0)
             return
         x, y, yaw = pose
         # 안전: 라이다가 없거나 끊겼으면 움직이지 않는다 (실물)
@@ -999,15 +1005,25 @@ class RacelinePursuit(Node):
 
 
 def main():
-    rclpy.init()
+    # rclpy 기본 Ctrl+C 처리는 먼저 ROS를 꺼 버려서 정지 명령을 못 보냄 → 직접 처리해서 꺼지기 전에 정지 명령을 보낸다.
+    # SSH가 끊길 때(SIGHUP)와 launch가 끌 때(SIGTERM)도 같은 식으로 멈춘다.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = RacelinePursuit()
+
+    def _quit(*_):
+        raise KeyboardInterrupt
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _quit)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, RuntimeError):
         pass
     finally:
         if rclpy.ok():
-            node._stop()
+            for _ in range(5):
+                node._stop()
+                time.sleep(0.02)
+            node.get_logger().info('종료 → 정지 명령 보냄')
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
