@@ -118,14 +118,14 @@ class RacelinePursuit(Node):
         self.half_len = p('half_length', 0.16).value
         self.half_wid = p('half_width', 0.11).value
         self.margin = p('safety_margin', 0.03).value            # 사각형 바깥 여유
-        self.v_avoid = p('v_avoid', 0.6).value                   # 보조 조향 궤적(급회피)일 때 최고 속도 (11/25 실물 0.6)
+        self.v_avoid = p('v_avoid', 0.8).value                   # 보조 조향 궤적(급회피)일 때 최고 속도 (11/25 실물 0.6 → 12/02 시뮬 공격 설정으로 0.8)
         # [D] 속도
         self.v_gap_min = p('v_gap_min', 0.15).value             # 장애물 옆 간격이 safety_margin뿐일 때 속도 [m/s]
         self.gap_full = p('gap_full', 0.20).value               # 장애물 옆 간격이 이 이상이면 장애물 때문에 감속 안 함 [m]
         self.a_brake = p('a_brake', 0.8).value                  # 미리 감속할 때 쓰는 감속도 [m/s^2] (실물 브레이크 잘 듦)
         self.use_gap_speed = p('use_gap_speed', False).value    # 장애물 옆을 지날 때 감속 (11/25 실물: 끄는 게 빠르고 안전 문제 없음)
         # [레이싱] 늦은 브레이크 / 급회피 / 후진 최소화
-        self.stop_gap = p('stop_gap', 0.30).value               # 막힌 경로를 따라갈 때 이만큼 앞에서 설 수 있는 속도까지만 줄인다 [m]
+        self.stop_gap = p('stop_gap', 0.20).value               # 막힌 경로를 따라갈 때 이만큼 앞에서 설 수 있는 속도까지만 줄인다 [m]
         self.steer_trigger = p('steer_trigger', 2.0).value      # 막힌 곳이 이보다 가까우면 급회피(조향 궤적) 후보를 쓴다 [m]
         self.steer_hold = p('steer_hold', 0.7).value            # 급회피 중엔 막힌 곳이 steer_trigger+이 값보다 멀어져야 끝냄 [m]
         self.reverse_dist = p('reverse_dist', 0.10).value       # 앞 장애물이 이보다 가까울 때만 후진 [m]
@@ -136,11 +136,11 @@ class RacelinePursuit(Node):
         self.corner_follow = p('corner_follow', False).value
         self.corner_trigger = p('corner_trigger', 0.8).value    # 코너 안에서의 steer_trigger [m]
         # [베르스타펜] B: 장애물(벽 제외) 옆은 차폭 하나 남기듯 여유를 더 두고 지나감 (속도는 안 줄임)
-        self.pass_margin = p('pass_margin', 0.06).value        # 장애물 옆에 이만큼 더 띄우는 걸 선호 [m] (비용, 막지는 않음)
+        self.pass_margin = p('pass_margin', 0.03).value        # 장애물 옆에 이만큼 더 띄우는 걸 선호 [m] (비용, 막지는 않음)
         self.w_pass = p('w_pass', 0.5).value                    # 그 비용 크기
         self.w_merge = p('w_merge', 1.0).value                  # 옆에 차가 있는 쪽으로 차선 옮기기 비용 (추월 마무리)
         # [베르스타펜] C: 급회피 중이라도 옆이 넉넉하면 v_avoid에 묶이지 않고 코너 한계 속도까지
-        self.steer_fast = p('steer_fast', False).value
+        self.steer_fast = p('steer_fast', True).value
         self.w_inside = p('w_inside', 0.5).value                # 비용: 다가오는 코너의 바깥쪽으로 추월 (F1처럼 안쪽 선호)
         # [A] 벽 지도
         self.wall_map_path = p('wall_map', '').value or os.path.join(HERE, 'maps', 'q1_grid.npz')
