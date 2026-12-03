@@ -1,21 +1,16 @@
 #!/bin/bash
-# 팀6 LIMO 한 줄 실행 — LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분
+# 팀6 LIMO 실행 — 명령 세 개 (LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분)
 # 리모에 SSH 로 들어가서 (LIMO1 은 컨테이너 밖) real 폴더에서:
 #
-#   ./team6.sh q1         ★ Q1 한 번에: 매핑 → teleop 한 바퀴(기록되면 자동 종료) → Enter → 주행 → 다시/속도 변경
-#   ./team6.sh q2         ★ Q2: race 와 같음 (매핑 때 출발 자리·방향에 두고 시작)
-#                         뒤에 rviz:=true → RViz 도 같이 (PRO 만, 리모 화면 또는 ssh -X 접속일 때)
-#   ./team6.sh map        bringup + SLAM + 레이싱 라인 기록 (Q1 매핑만). 다른 터미널에서 ./team6.sh teleop
-#   ./team6.sh drive      map 을 켜 둔 채 새 터미널에서 주행 (Q1 주행)
-#   ./team6.sh race       새로 켜서 바로 주행 (Q2). 매핑 때 출발 자리·방향에 두고 시작
-#   ./team6.sh loc        race 와 같지만 저장한 지도로 위치추정
-#   ./team6.sh teleop     키보드 조종 (한 명만)
-#   ./team6.sh status     /limo_status (control_mode 1 = 코드 명령, 3 = 리모컨)
-#   ./team6.sh check      상태 확인 (노드, EKF, odom TF, 명령 토픽, 스캔)
-#   ./team6.sh stop       ROS 전부 끄기 (팀원이 쓰는 중인지 먼저 확인)
+#   ./team6.sh map     ① 터미널 1: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 저장
+#                         끝나도 이 터미널은 켜 둔다 (SLAM 이 여기서 돈다). 리모컨으로 돌 거면 ./team6.sh map teleop:=false
+#   ./team6.sh drive   ② 터미널 2: 자율주행, 멈출 때까지 계속 돈다 (바퀴마다 랩타임). 속도: ./team6.sh drive v_max:=0.8
+#   ./team6.sh stop    ③ 아무 터미널: 차 멈추기 (주행만 끔, SLAM 은 그대로 → 다시 drive 가능)
 #
-# 뒤에 launch 인자를 붙일 수 있음:  ./team6.sh race v_max:=0.8 laps:=3 extra:="-p v_avoid:=0.6"
-# 끄기: 그 터미널에서 Ctrl+C 한 번
+#   보조: ./team6.sh stop all (전부 끄기) / race (비상: 출발 자리에서 SLAM 새로 + 바로 주행)
+#         check (상태 확인) / status (control_mode) / teleop (키보드 조종만)
+#   PRO 는 map 뒤에 rviz:=true → RViz 도 같이 (리모 화면 또는 ssh -X 접속일 때)
+#   주행 값: ./team6.sh drive v_max:=0.8 laps:=3 extra:="-p v_avoid:=0.6"   (laps 안 쓰면 계속)
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 LAUNCH_REL=launch/team6.launch.py
@@ -80,7 +75,8 @@ find_display() {   # RViz 를 띄울 화면 찾기 (PRO)
   if [ -n "$DISPLAY" ]; then echo "[*] RViz 화면: DISPLAY=$DISPLAY"; else echo "[!] 화면을 못 찾음 → RViz 는 안 뜨고 나머지는 그대로 진행"; fi
 }
 
-build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS 에 launch 인자 문자열
+
+build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   mode=$1; shift
   if printf '%s\n' "$@" | grep -qx 'rviz:=true'; then
     if [ "$mode" = drive ]; then
@@ -92,6 +88,8 @@ build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS 에 launch 인�
       find_display
     fi
   fi
+  # 주행은 laps 를 안 주면 계속 돈다 (laps:=0)
+  if [ "$mode" != map ] && ! printf '%s\n' "$@" | grep -q '^laps:='; then set -- "$@" 'laps:=0'; fi
   b=true
   if [ "$mode" = drive ]; then b=false
   elif pgrep_ 'lib/limo_base/limo_base'; then
@@ -107,40 +105,46 @@ run_launch() {   # 화면에 보이게 (Ctrl+C 로 끔)
   run "ros2 launch $R/$LAUNCH_REL $ARGS"
 }
 
-# ---------------- q1: 매핑 → teleop(자동 종료) → Enter → 주행 ----------------
-q1_cleanup() {
+# ---------------- ① map: 매핑 → teleop(자동 종료) → 글로벌 패스 → 켜 둔 채 대기 ----------------
+map_cleanup() {
   [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
   [ -n "$SUDO_PID" ] && kill "$SUDO_PID" 2>/dev/null
-  echo; echo "[*] 매핑/주행 끄는 중..."
+  echo; echo "[*] 매핑(SLAM) 끄는 중... (주행 중이었다면 주행도 멈춤)"
   OURS='raceline_pursuit_real|teleop_twist_keyboard|team6.launch.py|scan_fix.py|cmd_vel_to_ack.py|slam_toolbox|build_raceline_real|rviz2'
   [ "$MAP_BRINGUP" = true ] && OURS="$OURS|teleop_launch.py|limo_base|ydlidar|ekf_node|component_container|robot_state_publisher|joint_state_publisher|static_transform_publisher"
   pkill_ 'raceline_pursuit_real|teleop_twist_keyboard'
   pkill_ 'team6.launch.py'
   sleep 4
   pgrep_ "$OURS" && { pkillT_ "$OURS"; sleep 2; }
-  if [ "$MAP_BRINGUP" = true ]; then echo "[OK] 다 꺼짐"; else echo "[OK] 끝. bringup 은 원래 떠 있던 거라 그대로 둠 (전부 끄려면 ./team6.sh stop)"; fi
+  if [ "$MAP_BRINGUP" = true ]; then echo "[OK] 다 꺼짐"; else echo "[OK] 끝. bringup 은 원래 떠 있던 거라 그대로 둠 (전부 끄려면 ./team6.sh stop all)"; fi
 }
 
-q1() {
+do_map() {
   prepare
+  if pgrep_ 'slam_toolbox'; then
+    echo "[X] SLAM 이 이미 켜져 있음 (다른 터미널의 map/race?). 다시 매핑하려면 ./team6.sh stop all 후 다시"; exit 1
+  fi
+  use_teleop=true
+  kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
   CSV="$R/q1_raceline_real.csv"
-  LOG=/tmp/team6_q1_map.log
+  LOG=/tmp/team6_map.log
   [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
   T0=$(date +%s)
-  trap 'q1_cleanup; exit 0' EXIT
-  trap 'exit 0' INT TERM
+  trap 'map_cleanup; exit 0' EXIT
+  trap 'exit 0' INT TERM HUP
 
-  # 1) 매핑을 뒤에서 켜기 (로그는 $LOG)
+  # 1) 매핑을 뒤에서 켜기
   build_args map "$@"
   MAP_BRINGUP=$b
-  echo "[1/4] 매핑 켜는 중 (bringup + 스캔 고정 + SLAM + 레이싱 라인 기록). 로그: tail -f $LOG"
+  echo "[1/4] 매핑 켜는 중 (bringup + 스캔 고정 + SLAM + 경로 기록). 로그: tail -f $LOG"
   if [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
     bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   fi
+  MAP_PID=$!
 
-  # 2) SLAM 이 스캔을 받기 시작할 때까지 기다리기
+  # 2) SLAM 이 스캔을 받기 시작할 때까지
   echo -n "[2/4] SLAM 준비 기다리는 중"
   ok=""
   for i in $(seq 90); do
@@ -157,64 +161,95 @@ q1() {
   grep -q 'expected' "$LOG" && echo "[!] 'expected ...' 경고가 있음 → 스캔 개수 문제일 수 있음 (check 로 /scan_fixed 확인)"
   echo "[OK] SLAM 준비됨. 지금부터 기록돼요."
 
-  # 3) teleop: 한 바퀴 끝나서 레이싱 라인이 저장되면 자동으로 꺼짐
-  ( while true; do
-      if [ -f "$CSV" ] && [ "$(stat -c %Y "$CSV")" -ge "$T0" ]; then
-        sleep 1; pkill_ 'teleop_twist_keyboard'; sleep 2; pkillT_ 'teleop_twist_keyboard'; exit 0
-      fi
-      sleep 1
-    done ) &
-  WATCH_PID=$!
-  while true; do
+  # 3) 한 바퀴: teleop (기록되면 자동 종료) 또는 리모컨
+  lap_done() { [ -f "$CSV" ] && [ "$(stat -c %Y "$CSV")" -ge "$T0" ]; }
+  if [ "$use_teleop" = true ]; then
+    ( while true; do
+        if lap_done; then sleep 1; pkill_ 'teleop_twist_keyboard'; sleep 2; pkillT_ 'teleop_twist_keyboard'; exit 0; fi
+        sleep 1
+      done ) &
+    WATCH_PID=$!
+    while true; do
+      echo
+      echo "[3/4] teleop: x 를 몇 번 눌러 속도 0.2~0.3 → 천천히 한 바퀴 → 출발점 1m 안에서 멈춤"
+      echo "      (PRO 는 control_mode 1 이어야 함. 한 바퀴가 기록되면 teleop 이 자동으로 꺼져요)"
+      run "ros2 run teleop_twist_keyboard teleop_twist_keyboard"
+      lap_done && break
+      echo; echo "[!] 아직 한 바퀴가 기록되지 않았어요."
+      read -r -p "    Enter = teleop 다시 켜기 / q = 전부 끄고 나가기 : " a
+      [ "$a" = q ] && exit 0
+    done
+    kill "$WATCH_PID" 2>/dev/null; WATCH_PID=""
+  else
     echo
-    echo "[3/4] teleop: x 를 몇 번 눌러 속도 0.2~0.3 → 천천히 한 바퀴 → 출발점 1m 안에서 멈춤"
-    echo "      (PRO 는 control_mode 1 이어야 함. 한 바퀴가 기록되면 teleop 이 자동으로 꺼져요)"
-    run "ros2 run teleop_twist_keyboard teleop_twist_keyboard"
-    if [ -f "$CSV" ] && [ "$(stat -c %Y "$CSV")" -ge "$T0" ]; then break; fi
-    echo; echo "[!] 아직 한 바퀴가 기록되지 않았어요."
-    read -r -p "    Enter = teleop 다시 켜기 / q = 전부 끄고 나가기 : " a
-    [ "$a" = q ] && exit 0
-  done
-  kill "$WATCH_PID" 2>/dev/null; WATCH_PID=""
+    echo "[3/4] 리모컨으로 천천히 한 바퀴 → 출발점 1m 안에서 멈춤 (control_mode 3). 기록되면 다음으로 넘어가요."
+    until lap_done; do sleep 1; done
+  fi
   grep '완료' "$LOG" | tail -1
-  echo "[OK] 레이싱 라인 저장됨: $CSV  (그림: q1_raceline_real.png)"
+  echo "[4/4] 글로벌 패스 저장됨: $CSV  (그림: q1_raceline_real.png)"
+  echo
+  echo "=============================================================="
+  echo " 매핑 끝. 이 터미널은 켜 두세요 (여기서 SLAM 이 돌아요)."
+  echo " 다른 터미널에서:  ./team6.sh drive      (멈추기: Ctrl+C 또는 ./team6.sh stop)"
+  echo " PRO 는 주행 전에 control_mode 1 (리모컨 스위치)"
+  echo " 매핑을 끝내려면 이 터미널에서 Ctrl+C"
+  echo "=============================================================="
+  wait "$MAP_PID"
+  echo "[!] 매핑(SLAM)이 스스로 꺼졌어요. 로그: tail -30 $LOG"
+}
 
-  # 4) Enter 를 눌러야 주행 시작. 끝나면 다시 달리거나 속도를 바꿀 수 있음
-  drive_args=("$@")
-  while true; do
-    echo
-    echo "[4/4] 차를 트랙에 두고 손을 떼고 주변을 비우세요. 모드가 1인지 확인 (PRO 는 리모컨 담당 대기)."
-    read -r -p "      Enter = 주행 시작 / q = 끝내기 : " a
-    [ "$a" = q ] && exit 0
-    trap 'true' INT          # 주행 중 Ctrl+C 는 주행만 멈추고 메뉴로 (SLAM 은 유지)
-    build_args drive "${drive_args[@]}"
-    echo "[*] 주행: $ARGS   (멈추려면 Ctrl+C)"
-    run "ros2 launch $R/$LAUNCH_REL $ARGS"
-    trap 'exit 0' INT TERM
-    echo
-    read -r -p "주행 끝. Enter = 같은 설정으로 다시 / 새 속도 숫자(예: 0.8) / q = 끝내기 : " a
-    case "$a" in
-      q) exit 0 ;;
-      "") ;;
-      *[!0-9.]*) echo "[!] 숫자만 넣어요. 같은 설정으로 다시 갑니다." ;;
-      *) kept=(); for x in "${drive_args[@]}"; do case "$x" in v_max:=*) ;; *) kept+=("$x") ;; esac; done
-         drive_args=("${kept[@]}" "v_max:=$a"); echo "[*] v_max:=$a 로 바꿈" ;;
-    esac
-  done
+# ---------------- ③ stop: 차만 멈추기 ----------------
+do_stop() {
+  if pgrep_ 'raceline_pursuit_real|mode:=drive'; then
+    pkill_ 'raceline_pursuit_real|mode:=drive'   # 주행 코드가 꺼지면서 정지 명령을 보냄 (drive 터미널도 같이 끝남)
+    sleep 2
+    pgrep_ 'raceline_pursuit_real|mode:=drive' && pkillT_ 'raceline_pursuit_real|mode:=drive'
+  fi
+  # 혹시 몰라 정지 명령을 직접 몇 번 더
+  if [ "$OUTPUT" = twist ]; then
+    q "timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}'" >/dev/null 2>&1
+  else
+    q "timeout 5 ros2 topic pub --times 5 -r 10 /limo/ack_cmd ackermann_msgs/msg/AckermannDrive '{speed: 0.0, steering_angle: 0.0}'" >/dev/null 2>&1
+  fi
+  echo "[OK] 정지. SLAM 은 그대로라 ./team6.sh drive 로 다시 달릴 수 있어요 (전부 끄기: ./team6.sh stop all)"
 }
 
 cmd=$1; shift
 case "$cmd" in
-  q1)
-    q1 "$@" ;;
-  q2)
-    prepare; run_launch race "$@" ;;
-  map|race|loc)
-    prepare; run_launch "$cmd" "$@" ;;
+  map)
+    do_map "$@" ;;
   drive)
     prepare
-    [ -f "$R/q1_raceline_real.csv" ] || { echo "[X] q1_raceline_real.csv 없음 → ./team6.sh map 으로 먼저 매핑"; exit 1; }
+    [ -f "$R/q1_raceline_real.csv" ] || { echo "[X] q1_raceline_real.csv 없음 → 먼저 ./team6.sh map"; exit 1; }
+    pgrep_ 'slam_toolbox' || { echo "[X] SLAM 이 꺼져 있음 → 터미널 1의 ./team6.sh map 이 켜져 있어야 해요 (비상시: 출발 자리에서 ./team6.sh race)"; exit 1; }
+    pgrep_ 'raceline_pursuit_real' && { echo "[X] 이미 주행 중 → 먼저 ./team6.sh stop"; exit 1; }
+    echo "[*] 차를 트랙에 두고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
+    read -r -p "    Enter = 출발 / q = 취소 : " a
+    [ "$a" = q ] && exit 0
     run_launch drive "$@" ;;
+  stop)
+    if [ "$1" = all ]; then
+      pkill_ "$PKILL_PAT"
+      sleep 3
+      if pgrep_ "$PKILL_PAT"; then
+        echo "[!] 아직 남은 게 있음 → 한 번 더 ./team6.sh stop all"
+        [ "$ROBOT" = LIMO1 ] && echo "    그래도 남으면 sudo docker restart $C"
+      else
+        echo "[OK] 다 꺼짐"
+      fi
+    else
+      do_stop
+    fi ;;
+  race)
+    prepare
+    pgrep_ 'slam_toolbox' && { echo "[X] SLAM 이 이미 켜져 있음 → 그냥 ./team6.sh drive 를 쓰거나, ./team6.sh stop all 후 race"; exit 1; }
+    [ -f "$R/q1_raceline_real.csv" ] || { echo "[X] q1_raceline_real.csv 없음 → 먼저 ./team6.sh map"; exit 1; }
+    echo "[!] 비상 재시작: 차를 매핑 때 출발한 자리·같은 방향에 두세요 (새 SLAM 은 켠 자리가 원점)"
+    read -r -p "    Enter = 출발 / q = 취소 : " a
+    [ "$a" = q ] && exit 0
+    run_launch race "$@" ;;
+  loc)
+    prepare; run_launch loc "$@" ;;
   teleop)
     prepare
     echo "[*] x 를 몇 번 눌러 속도 0.2~0.3 으로. i 전진, u/o 전진하며 좌우, k 정지 (PRO 는 control_mode 1 이어야 함)"
@@ -234,15 +269,6 @@ case "$cmd" in
        echo -n '  /limo/ack_cmd: '; ros2 topic info /limo/ack_cmd 2>/dev/null | grep Subscription || echo 없음;
        echo '--- 모드'; timeout 3 ros2 topic echo /limo_status --once 2>/dev/null | grep -E 'control_mode|battery' || echo '  /limo_status 없음 (bringup 안 켜짐)';
        echo '--- 파일'; ls -l $R/q1_raceline_real.csv $R/maps 2>&1" ;;
-  stop)
-    pkill_ "$PKILL_PAT"
-    sleep 3
-    if pgrep_ "$PKILL_PAT"; then
-      echo "[!] 아직 남은 게 있음 → 한 번 더 ./team6.sh stop"
-      [ "$ROBOT" = LIMO1 ] && echo "    그래도 남으면 sudo docker restart $C"
-    else
-      echo "[OK] 다 꺼짐"
-    fi ;;
   *)
-    sed -n '2,19p' "$0"; exit 1 ;;
+    sed -n '2,15p' "$0"; exit 1 ;;
 esac
