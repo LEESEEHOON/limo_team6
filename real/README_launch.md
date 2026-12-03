@@ -1,21 +1,22 @@
-# 한 줄로 켜기 (team6.launch.py, team6.sh)
+# 한 줄로 켜기 (team6.launch.py, team6.sh) — LIMO1 / PRO 공통
 
 터미널마다 export, cd, source 하던 걸 하나로 묶었다. 예전 방식(터미널 여러 개)도 그대로 쓸 수 있다.
 
-## LIMO1 (도커, `ssh agilex@IP`) — 컨테이너 밖에서
+## LIMO1 (도커, `ssh agilex@IP`) — 컨테이너 밖에서 (PRO 도 명령은 같음)
 
 ```bash
 cd ~/Documents/team6/limo_team6 && git pull
 cd real && chmod +x team6.sh
 ```
 
-| 할 일 | 터미널 1 | 터미널 2 |
-| --- | --- | --- |
-| Q1 매핑 | `./team6.sh map` | `./team6.sh teleop` → 천천히 한 바퀴, 터미널 1에 `완료` 나오면 teleop Ctrl+C |
-| Q1 주행 | (map 켜 둔 채) | `./team6.sh drive` |
-| Q2 주행 | `./team6.sh race` (매핑 때 출발 자리·방향에 두고) | |
-| 상태 확인 | `./team6.sh check` | |
-| 다 끄기 | `./team6.sh stop` | |
+| 할 일 | 명령 |
+| --- | --- |
+| **Q1 전부** | `./team6.sh q1` → 매핑 → teleop 한 바퀴(기록되면 자동 종료) → Enter → 주행 → Enter/속도/q |
+| **Q2** | `./team6.sh q2` (매핑 때 출발 자리·방향에 두고) |
+| Q1 따로 | 터미널 1 `./team6.sh map`, 터미널 2 `./team6.sh teleop` → `./team6.sh drive` |
+| 상태 확인 | `./team6.sh check`, `./team6.sh status` |
+| 다 끄기 | `./team6.sh stop` |
+| RViz 도 | 뒤에 `rviz:=true` (PRO 만) |
 
 - 컨테이너가 없으면 만들고, 빠진 패키지(EKF용 `libgeographic19`, `ros-humble-geographic-msgs` 등)는 알아서 설치한다.
 - 누가 bringup 을 이미 띄웠으면 새로 띄우지 않고 그걸 쓴다 (두 개 띄우면 `Check sum failed`).
@@ -25,13 +26,16 @@ cd real && chmod +x team6.sh
 
 ## LIMO2 PRO (`ssh wego@IP`, 도커 없음)
 
-```bash
-export ROS_DOMAIN_ID=6; export ROS_LOCALHOST_ONLY=0
-ros2 launch ~/Documents/team6/limo_team6/real/launch/team6.launch.py mode:=map        # Q1 매핑 (조종은 리모컨)
-ros2 launch ~/Documents/team6/limo_team6/real/launch/team6.launch.py mode:=drive      # Q1 주행 (새 터미널, map 켜 둔 채)
-ros2 launch ~/Documents/team6/limo_team6/real/launch/team6.launch.py mode:=race       # Q2
-```
-PRO 는 `/limo/ack_cmd` 를 들으므로 `output` 기본값(ackermann) 그대로.
+LIMO1 과 **똑같이** `./team6.sh map / teleop / drive / race` (리모 종류는 `whoami`로 자동 구분).
+PRO 는 `/limo/ack_cmd` 를 들어서 `output:=ackermann` 이 붙고, 키보드 teleop 변환(`cmd_vel_to_ack.py`)이 같이 켜진다.
+teleop/자율주행은 `control_mode: 1` 일 때만 먹는다 (`./team6.sh status`, 3 이면 리모컨 스위치로 바꾸기).
+
+## 같이 켜지는 보조 프로그램
+
+| 파일 | 하는 일 | 왜 |
+| --- | --- | --- |
+| `scan_fix.py` | `/scan` 점 개수를 첫 스캔 개수로 고정해 `/scan_fixed` 로 냄 (SLAM 이 이걸 봄) | 248/249 처럼 개수가 바뀌면 slam_toolbox 가 스캔을 버려서 지도가 안 생김 (12/02 PRO) |
+| `cmd_vel_to_ack.py` | `/cmd_vel`(Twist) → `/limo/ack_cmd`(Ackermann), PRO 만 | PRO 는 키보드 teleop 명령을 못 들음 |
 
 ## 모드
 
@@ -42,4 +46,6 @@ PRO 는 `/limo/ack_cmd` 를 들으므로 `output` 기본값(ackermann) 그대로
 | `race` | bringup + SLAM(매핑) + 주행 | 새 SLAM 은 켠 자리가 원점 → **매핑 때와 같은 자리·방향**에서 켜야 레이싱 라인이 맞음. `build_raceline` 은 안 켬 (Q1 결과 보존) |
 | `loc` | bringup + SLAM(위치추정, `maps/q1_map`) + 주행 | `race` 와 같은 조건. 지도 경로는 자동 |
 
-인자: `bringup`(true), `output`(ackermann), `v_max`(0.5), `laps`(1), `extra`(""), `slam_delay`(8.0 s)
+인자: `bringup`(true), `output`(ackermann), `v_max`(0.5), `laps`(1), `extra`(""), `slam_delay`(8.0 s), `relay`(true), `rviz`(false)
+
+RViz 같이 켜기: `./team6.sh map rviz:=true` (PRO 만. 리모 화면 터미널, 또는 노트북에서 `ssh -X wego@IP` 로 접속하면 노트북에 뜸. LIMO1 컨테이너는 화면이 없어 안 됨)

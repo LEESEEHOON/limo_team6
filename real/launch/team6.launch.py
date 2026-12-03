@@ -15,6 +15,11 @@
   laps:=1           주행 바퀴 수 (0 = 계속)
   extra:=""         주행 코드에 더 넘길 값, 예: extra:="-p v_avoid:=0.6 -p steer_fast:=false"
   slam_delay:=8.0   bringup 뒤 SLAM 을 켜기까지 기다리는 시간 [s] (EKF/odom TF 가 뜰 시간)
+  relay:=true       output:=ackermann(PRO) 일 때 키보드 teleop(/cmd_vel) → /limo/ack_cmd 변환을 같이 켬
+  rviz:=false       true 면 RViz(real/mapping.rviz)도 켬. 리모에 화면이 있어야 함 (LIMO1 컨테이너는 안 됨)
+
+같이 켜지는 보조 프로그램 (map/race/loc): scan_fix.py (라이다 점 개수 고정 → /scan_fixed, SLAM 이 이걸 봄),
+  cmd_vel_to_ack.py (PRO 만)
 
 끄기: Ctrl+C 한 번 → 이 launch 로 켠 것이 모두 꺼짐. 주행 코드는 꺼질 때 정지 명령을 보냄.
 """
@@ -48,19 +53,37 @@ def _setup(context):
     if bringup:
         acts.append(ExecuteProcess(cmd=['ros2', 'launch', 'wego', 'teleop_launch.py'], output='screen'))
 
-    # 2) SLAM
+    # 1-1) 보조 프로그램 (12/02 PRO 에서 필요했던 것)
+    if mode != 'drive':
+        # 라이다 점 개수 고정 (/scan → /scan_fixed). 없으면 248/249 개수 차이로 SLAM 이 스캔을 버려서 지도가 안 생김
+        acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'scan_fix.py')], output='screen'))
+        # 키보드 teleop(/cmd_vel) → /limo/ack_cmd. PRO(ackermann) 에서만. LIMO1 은 /cmd_vel 을 바로 들음
+        if g('output') == 'ackermann' and g('relay').lower() == 'true':
+            acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'cmd_vel_to_ack.py')], output='screen'))
+
+    # 2) SLAM (스캔은 /scan_fixed 를 봄)
+    fixed = {'scan_topic': '/scan_fixed'}
     if mode in ('map', 'race'):
         slam = Node(package='slam_toolbox', executable='async_slam_toolbox_node', name='slam_toolbox',
-                    output='screen', parameters=[os.path.join(REAL, 'mapper_params_online_async.yaml')])
+                    output='screen', parameters=[os.path.join(REAL, 'mapper_params_online_async.yaml'), fixed])
     elif mode == 'loc':
         slam = Node(package='slam_toolbox', executable='localization_slam_toolbox_node', name='slam_toolbox',
                     output='screen',
-                    parameters=[os.path.join(REAL, 'mapper_params_localization.yaml'),
+                    parameters=[os.path.join(REAL, 'mapper_params_localization.yaml'), fixed,
                                 {'map_file_name': os.path.join(REAL, 'maps', 'q1_map')}])   # 리모마다 다른 경로 자동
     else:
         slam = None
     if slam is not None:
-        acts.append(TimerAction(period=t0, actions=[slam]))
+        acts.append(TimerAction(period=t0 + 1.0, actions=[slam]))
+
+    # 2-1) RViz (화면이 있을 때만 뜸: PRO 화면 / team6.sh 가 DISPLAY 를 잡아 줌)
+    if g('rviz').lower() == 'true' and mode != 'drive':
+        cfg = os.path.join(REAL, 'mapping.rviz')                                        # Fixed Frame map, /map + /scan
+        if not os.path.exists(cfg):
+            cfg = os.path.join(os.path.dirname(REAL), 'simul', 'config', 'mapping.rviz')
+        acts.append(TimerAction(period=t0 + 3.0, actions=[
+            Node(package='rviz2', executable='rviz2', name='rviz2', output='log',
+                 arguments=['-d', cfg] if os.path.exists(cfg) else [])]))
 
     # 3) 매핑 기록 또는 주행
     if mode == 'map':
@@ -86,5 +109,7 @@ def generate_launch_description():
         DeclareLaunchArgument('laps', default_value='1'),
         DeclareLaunchArgument('extra', default_value=''),
         DeclareLaunchArgument('slam_delay', default_value='8.0'),
+        DeclareLaunchArgument('relay', default_value='true', description='PRO 에서 teleop → ack_cmd 변환'),
+        DeclareLaunchArgument('rviz', default_value='false', description='true 면 RViz 도 켬 (화면이 있어야 함)'),
         OpaqueFunction(function=_setup),
     ])
