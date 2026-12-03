@@ -7,7 +7,10 @@
 ```bash
 cd ~/Documents/team6/limo_team6 && git pull
 cd real && chmod +x team6.sh
+. ./aliases.sh && grep -q aliases.sh ~/.bashrc || echo '. ~/Documents/team6/limo_team6/real/aliases.sh' >> ~/.bashrc
 ```
+
+alias 설정 후에는 어느 폴더에서든 `map` / `drive` / `stop` / `stopall` / `race` / `t6check` / `t6status` / `t6pull`.
 
 | 할 일 | 명령 |
 | --- | --- |

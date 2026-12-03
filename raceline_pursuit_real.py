@@ -120,6 +120,8 @@ class RacelinePursuit(Node):
         self.half_len = p('half_length', 0.16).value
         self.half_wid = p('half_width', 0.11).value
         self.margin = p('safety_margin', 0.03).value            # 사각형 바깥 여유
+        self.front_ext = p('front_ext', 0.07).value             # 앞 범퍼로 늘어난 길이 [m] (12/03: 앞쪽만 약 7 cm). 사각형을 앞으로만 늘림
+        self.motion_comp = p('motion_comp', True).value         # 라이다 찍은 순간 → 지금 위치로 점 옮기기 (돌 때 벽/장애물 구분 어긋남 방지)
         self.v_avoid = p('v_avoid', 0.8).value                   # 보조 조향 궤적(급회피)일 때 최고 속도 (11/25 실물 0.6 → 12/02 시뮬 공격 설정으로 0.8)
         # [D] 속도
         self.v_gap_min = p('v_gap_min', 0.15).value             # 장애물 옆 간격이 safety_margin뿐일 때 속도 [m/s]
@@ -310,6 +312,17 @@ class RacelinePursuit(Node):
     def _obstacles(self, x, y, yaw):
         """라이다 점 → (base_link 점, map 점, 장애물인가). 가까운 점만, 최대 300개."""
         ob = self.scan_pts if self.scan_pts is not None else np.empty((0, 2))
+        scan_odom = getattr(self, 'scan_odom', None)
+        if self.motion_comp and len(ob) and scan_odom is not None:
+            # 라이다는 최대 0.1 s 전에 찍힘 → 그동안 돈 만큼 점이 어긋나 벽이 '장애물'로 보임 (1 rad/s 로 돌면 2 m 앞에서 약 20 cm)
+            now = self._lookup(self.odom_frame, 'base_link')
+            if now is not None:
+                x0, y0, t0 = scan_odom
+                c0, s0 = math.cos(t0), math.sin(t0)
+                gx, gy = x0 + c0 * ob[:, 0] - s0 * ob[:, 1], y0 + s0 * ob[:, 0] + c0 * ob[:, 1]
+                dx, dy = gx - now[0], gy - now[1]
+                c1, s1 = math.cos(now[2]), math.sin(now[2])
+                ob = np.column_stack([c1 * dx + s1 * dy, -s1 * dx + c1 * dy])
         if len(ob):
             ob = ob[np.hypot(ob[:, 0], ob[:, 1]) < max(self.local_len_max, self.local_len, self.dwa_dist) + 0.8]
             if len(ob) > 300:
@@ -430,7 +443,11 @@ class RacelinePursuit(Node):
         lx, ly = r * np.cos(ang), r * np.sin(ang)
         ox, oy, oyaw = tf
         c, s = math.cos(oyaw), math.sin(oyaw)
-        self.scan_pts = np.column_stack([ox + c * lx - s * ly, oy + s * lx + c * ly])
+        pts = np.column_stack([ox + c * lx - s * ly, oy + s * lx + c * ly])
+        # 차체(범퍼 포함) 안에 찍힌 점은 자기 몸이라 버린다 (안 버리면 항상 '충돌'로 보여 못 움직임)
+        own = (pts[:, 0] > -self.half_len - 0.01) & (pts[:, 0] < self.half_len + self.front_ext + 0.01) \
+            & (np.abs(pts[:, 1]) < self.half_wid + 0.01)
+        self.scan_pts = pts[~own]
         self.last_scan = self.get_clock().now()
         self.scan_seq += 1
         # [추적] 라이다를 찍은 순간의 odom 위치 (SLAM 보정·계산 시각 차이로 멈춘 물체가 움직여 보이는 것 방지)
@@ -924,7 +941,8 @@ class RacelinePursuit(Node):
             dx = dx + vel[None, :, 0] * tt[:, None]
             dy = dy + vel[None, :, 1] * tt[:, None]
         c, s = np.cos(th)[:, None], np.sin(th)[:, None]
-        lx = np.abs(c * dx + s * dy) - self.half_len     # 차체 좌표로 옮긴 뒤 사각형 밖으로 얼마나 떨어졌나
+        off = 0.5 * self.front_ext                       # 범퍼 때문에 사각형 중심이 앞으로 off 만큼
+        lx = np.abs(c * dx + s * dy - off) - (self.half_len + off)   # 차체 좌표로 옮긴 뒤 사각형 밖으로 얼마나 떨어졌나
         ly = np.abs(-s * dx + c * dy) - self.half_wid
         outside = np.hypot(np.maximum(lx, 0), np.maximum(ly, 0))
         inside = np.minimum(np.maximum(lx, ly), 0)
@@ -941,10 +959,11 @@ class RacelinePursuit(Node):
         obs = self.scan_pts if self.scan_pts is not None else np.empty((0, 2))
         if not len(obs):
             return 9.0
-        sel = (obs[:, 0] > self.half_len - 0.02) & (np.abs(obs[:, 1]) < self.half_wid + 0.05)
+        front = self.half_len + self.front_ext           # 범퍼 앞끝
+        sel = (obs[:, 0] > front - 0.02) & (np.abs(obs[:, 1]) < self.half_wid + 0.05)
         if not sel.any():
             return 9.0
-        return float(np.min(obs[sel, 0]) - self.half_len)
+        return float(np.min(obs[sel, 0]) - front)
 
     def _reverse_clear(self, steer, dist=0.35):
         """조향 steer로 dist[m] 후진했을 때 뒤쪽이 비어 있나 (base_link 기준으로 검사)."""
