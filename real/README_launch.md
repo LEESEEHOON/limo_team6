@@ -14,16 +14,16 @@ alias 설정 후에는 어느 폴더에서든 `map` / `drive` / `stop` / `stopal
 
 | 할 일 | 명령 |
 | --- | --- |
-| **① 매핑** (터미널 1, 끝나도 켜 둠) | `./team6.sh map` → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 저장. 리모컨으로: `teleop:=false` |
-| **② 주행** (터미널 2) | `./team6.sh drive` → Enter → 멈출 때까지 계속 (바퀴마다 랩타임). `v_max:=0.8`, `laps:=3` |
-| **③ 멈추기** | `./team6.sh stop` (차만, SLAM 유지) / `./team6.sh stop all` (전부) |
-| 비상 재시작 | `./team6.sh race` (출발 자리·방향에서 SLAM 새로 + 주행) |
-| 상태 확인 | `./team6.sh check`, `./team6.sh status` |
-| RViz 도 | map 뒤에 `rviz:=true` (PRO 만) |
+| **★ 전부 (이것 하나)** | `start` → 매핑 → teleop 한 바퀴(자동 종료) → 경로 자동 생성 → Enter → 계속 주행 → Ctrl+C 로 멈추면 Enter/속도/q |
+| 차만 멈추기 / 전부 끄기 | `stop` / `stopall` (다른 터미널에서) |
+| 따로 하기 | 터미널 1 `map`, 터미널 2 `drive` |
+| 비상 재시작 | `race` (출발 자리·방향에서) |
+| 상태 확인 | `t6check`, `t6status` |
+| 새 리모 준비 | `curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh \| bash && . ~/Documents/team6/limo_team6/real/aliases.sh` |
 
 - 컨테이너가 없으면 만들고, 빠진 패키지(EKF용 `libgeographic19`, `ros-humble-geographic-msgs` 등)는 알아서 설치한다.
 - 누가 bringup 을 이미 띄웠으면 새로 띄우지 않고 그걸 쓴다 (두 개 띄우면 `Check sum failed`).
-- LIMO1 은 `/cmd_vel` 을 들어서 `output:=twist` 가 자동으로 붙는다.
+- 주행 명령은 `/cmd_vel` 과 `/limo/ack_cmd` 둘 다로 보낸다 (`output:=both`, 리모마다 듣는 토픽이 달라서). PRO 는 map/start 때 RViz 자동.
 - 값 바꾸기: `./team6.sh race v_max:=0.8 laps:=3 extra:="-p v_avoid:=0.6 -p steer_fast:=false"`
 - 끄기: 주행은 Ctrl+C 또는 `./team6.sh stop`, 전부는 `./team6.sh stop all` (안 끄면 다음 bringup 과 충돌).
 

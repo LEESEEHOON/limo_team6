@@ -88,7 +88,7 @@ class RacelinePursuit(Node):
         p = self.declare_parameter
         # 경로 / 차량
         self.csv_path = p('csv_path', '').value or REAL_CSV
-        self.output = p('output', 'ackermann').value        # ackermann: /limo/ack_cmd | twist: /cmd_vel (시뮬 테스트용)
+        self.output = p('output', 'ackermann').value        # ackermann: /limo/ack_cmd | twist: /cmd_vel | both: 둘 다 (리모마다 듣는 토픽이 달라서, 12/04)
         self.ack_topic = p('ack_topic', '/limo/ack_cmd').value
         self.scan_topic = p('scan_topic', '/scan').value    # 라이다 launch를 켠 뒤 ros2 topic list로 확인해서 맞출 것
         self.odom_frame = p('odom_frame', 'odom').value         # SLAM이 map→(이 프레임)을 낸다
@@ -181,10 +181,11 @@ class RacelinePursuit(Node):
 
         qos_latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                  reliability=ReliabilityPolicy.RELIABLE)
-        if self.output == 'ackermann':
+        self.cmd_pub = self.tw_pub = None
+        if self.output in ('ackermann', 'both'):
             self.cmd_pub = self.create_publisher(AckermannDrive, self.ack_topic, 10)
-        else:
-            self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        if self.output in ('twist', 'both'):
+            self.tw_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.plan_pub = self.create_publisher(Path, '/plan', qos_latched)
         self.local_pub = self.create_publisher(Path, '/local_plan', 10)
         self.create_subscription(LaserScan, self.scan_topic, self._on_scan, qos_profile_sensor_data)
@@ -228,7 +229,8 @@ class RacelinePursuit(Node):
         self.get_logger().info(
             f'경로 {self.n}점, 길이 {self.total_len:.1f} m, v_max {self.v_max} m/s, '
             f'로컬 플래너 상시 동작 (오프셋 ±{self.d_max} m), 출력 {self.output}'
-            + (f' → {self.ack_topic}' if self.output == 'ackermann' else ' → /cmd_vel') + f', 라이다 {self.scan_topic}')
+            + {'ackermann': f' → {self.ack_topic}', 'twist': ' → /cmd_vel'}.get(self.output, f' → {self.ack_topic} + /cmd_vel')
+            + f', 라이다 {self.scan_topic}')
 
     # ------------------------------------------------------------------ 경로
     def _load_path(self):
@@ -1001,16 +1003,16 @@ class RacelinePursuit(Node):
 
     def _send(self, v, steer):
         self.v_cmd = float(v)
-        if self.output == 'ackermann':
+        if self.cmd_pub is not None:
             cmd = AckermannDrive()
             cmd.speed = float(v)
             cmd.steering_angle = float(steer)     # 후진(v<0)일 때도 steer 그대로 (시뮬 어댑터와 같은 규칙)
             self.cmd_pub.publish(cmd)
-            return
-        cmd = Twist()
-        cmd.linear.x = float(v)
-        cmd.angular.z = float(v * math.tan(steer) / self.wheelbase)  # 어댑터가 다시 조향각으로 변환
-        self.cmd_pub.publish(cmd)
+        if self.tw_pub is not None:               # 같은 명령을 Twist 로 (리모가 /cmd_vel 을 듣는 경우)
+            cmd = Twist()
+            cmd.linear.x = float(v)
+            cmd.angular.z = float(v * math.tan(steer) / self.wheelbase)
+            self.tw_pub.publish(cmd)
 
     def _stop(self):
         self._send(0.0, 0.0)

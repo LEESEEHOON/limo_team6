@@ -1,16 +1,16 @@
 #!/bin/bash
-# 팀6 LIMO 실행 — 명령 세 개 (LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분)
-# 리모에 SSH 로 들어가서 (LIMO1 은 컨테이너 밖) real 폴더에서:
+# 팀6 LIMO 실행 (LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분, 어느 폴더에서 쳐도 됨)
 #
-#   ./team6.sh map     ① 터미널 1: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 저장
-#                         끝나도 이 터미널은 켜 둔다 (SLAM 이 여기서 돈다). 리모컨으로 돌 거면 ./team6.sh map teleop:=false
-#   ./team6.sh drive   ② 터미널 2: 자율주행, 멈출 때까지 계속 돈다 (바퀴마다 랩타임). 속도: ./team6.sh drive v_max:=0.8
-#   ./team6.sh stop    ③ 아무 터미널: 차 멈추기 (주행만 끔, SLAM 은 그대로 → 다시 drive 가능)
+#   start    ★ 이것 하나: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 자동 생성
+#              → Enter → 자율주행 (멈출 때까지 계속, 바퀴마다 랩타임) → Ctrl+C 로 멈추면 Enter 다시 / 숫자로 속도 / q 끝
+#              PRO 는 RViz 도 자동 (노트북에 띄우려면 ssh -X 로 접속). 리모컨으로 돌 거면 start teleop:=false
+#   stop     다른 터미널에서 차만 멈추기 (start 화면은 메뉴로 돌아감)
+#   stopall  전부 끄기
 #
-#   보조: ./team6.sh stop all (전부 끄기) / race (비상: 출발 자리에서 SLAM 새로 + 바로 주행)
-#         check (상태 확인) / status (control_mode) / teleop (키보드 조종만)
-#   PRO 는 map 뒤에 rviz:=true → RViz 도 같이 (리모 화면 또는 ssh -X 접속일 때)
-#   주행 값: ./team6.sh drive v_max:=0.8 laps:=3 extra:="-p v_avoid:=0.6"   (laps 안 쓰면 계속)
+#   따로 쓸 때: map (매핑만, 켜 둠) → 다른 터미널 drive (주행만) / race (비상: 출발 자리에서 SLAM 새로 + 주행)
+#   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨)
+#   값: start v_max:=0.8   (주행 명령은 /cmd_vel 과 /limo/ack_cmd 둘 다로 보냄 → 어느 리모든 그대로)
+#   (alias 없이: ./team6.sh start / stop / stop all / map / drive / race / check / status / teleop)
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 LAUNCH_REL=launch/team6.launch.py
@@ -23,7 +23,7 @@ if [ "$(whoami)" = "agilex" ]; then
   C=limo_humble_team6
   IMG=yspark98/limo1_humble:latest
   R=/home/agilex/Documents/team6/limo_team6/real
-  OUTPUT=twist
+  OUTPUT=both     # /cmd_vel 과 /limo/ack_cmd 둘 다 (리모마다 듣는 토픽이 달라서)
   ENV="source /opt/ros/humble/setup.bash; source /home/agilex/Documents/limo_basic_ws/install/setup.bash; $DOMAIN"
   PKGS="libgeographic19 ros-humble-geographic-msgs ros-humble-slam-toolbox ros-humble-ackermann-msgs ros-humble-teleop-twist-keyboard"
   run()    { sudo docker exec -it "$C" bash -c "$ENV $1"; }      # 화면에 보이게
@@ -52,7 +52,7 @@ else
   # ---------------- LIMO2 PRO: 본체에서 바로 실행 ----------------
   ROBOT=PRO
   R=$HERE
-  OUTPUT=ackermann
+  OUTPUT=both     # /cmd_vel 과 /limo/ack_cmd 둘 다 (12/04 PRO 는 /cmd_vel 만 들었음)
   ENV="command -v ros2 >/dev/null || source /opt/ros/humble/setup.bash; $DOMAIN"   # 로그인 셸 환경(wego 포함)을 그대로 씀
   run()    { bash -c "$ENV $1"; }
   q()      { bash -c "$ENV $1"; }
@@ -66,6 +66,8 @@ else
 fi
 
 [ -f "$R/$LAUNCH_REL" ] || { echo "[X] $R/$LAUNCH_REL 없음 → git clone / git pull 먼저"; exit 1; }
+# 어느 폴더에서 쳐도 되게: 홈 폴더에 'wego' 폴더가 있으면 ros2 launch wego ... 가 그걸 파일로 착각해서 bringup 이 안 켜짐 (12/04 PRO)
+cd "$HERE" 2>/dev/null
 
 find_display() {   # RViz 를 띄울 화면 찾기 (PRO)
   if [ -z "$DISPLAY" ]; then   # 리모 화면 터미널이나 ssh -X 면 이미 있음
@@ -78,6 +80,8 @@ find_display() {   # RViz 를 띄울 화면 찾기 (PRO)
 
 build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   mode=$1; shift
+  # PRO 는 map 때 RViz 도 기본으로 켬 (끄려면 map rviz:=false). 화면을 못 찾으면 RViz 만 안 뜨고 나머지는 그대로
+  if [ "$mode" = map ] && [ "$ROBOT" = PRO ] && ! printf '%s\n' "$@" | grep -q '^rviz:='; then set -- "$@" 'rviz:=true'; fi
   if printf '%s\n' "$@" | grep -qx 'rviz:=true'; then
     if [ "$mode" = drive ]; then
       kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done; set -- "${kept[@]}"
@@ -126,6 +130,7 @@ do_map() {
   fi
   use_teleop=true
   kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
+  DRIVE_ARGS=("$@")
   CSV="$R/q1_raceline_real.csv"
   LOG=/tmp/team6_map.log
   [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
@@ -147,9 +152,21 @@ do_map() {
   # 2) SLAM 이 스캔을 받기 시작할 때까지
   echo -n "[2/4] SLAM 준비 기다리는 중"
   ok=""
+  odom_ok=""
   for i in $(seq 90); do
     grep -q 'Registering sensor' "$LOG" 2>/dev/null && { ok=1; break; }
     grep -qE 'process has died.*(limo_base|ydlidar|slam)' "$LOG" 2>/dev/null && break
+    if [ -z "$odom_ok" ] && [ "$i" -ge 20 ] && [ $((i % 10)) -eq 0 ]; then
+      # 바닥 보드 데이터가 오는지 (12/04: 포트는 열리는데 보드가 데이터를 안 보내서 SLAM 이 영원히 대기)
+      if q "timeout 4 ros2 topic echo /odom --once" 2>/dev/null | grep -q 'pose'; then
+        odom_ok=1
+      elif [ "$i" -ge 30 ]; then
+        echo; echo "[X] 바닥 보드 데이터(/odom)가 안 들어와요. 바퀴 정보가 없어서 SLAM 이 지도를 못 만들어요."
+        echo "    1) 리모 전원 완전히 껐다 켜기  2) 배터리 교체  3) 그래도 안 되면 조교님께 리모 교체 요청"
+        echo "    (조교님께: 'limo_base 는 /dev/ttylimo 를 여는데 /odom, /limo_status 가 안 나와요')"
+        exit 1
+      fi
+    fi
     echo -n "."; sleep 1
   done
   echo
@@ -187,15 +204,40 @@ do_map() {
   fi
   grep '완료' "$LOG" | tail -1
   echo "[4/4] 글로벌 패스 저장됨: $CSV  (그림: q1_raceline_real.png)"
-  echo
-  echo "=============================================================="
-  echo " 매핑 끝. 이 터미널은 켜 두세요 (여기서 SLAM 이 돌아요)."
-  echo " 다른 터미널에서:  ./team6.sh drive      (멈추기: Ctrl+C 또는 ./team6.sh stop)"
-  echo " PRO 는 주행 전에 control_mode 1 (리모컨 스위치)"
-  echo " 매핑을 끝내려면 이 터미널에서 Ctrl+C"
-  echo "=============================================================="
-  wait "$MAP_PID"
-  echo "[!] 매핑(SLAM)이 스스로 꺼졌어요. 로그: tail -30 $LOG"
+  if [ "$AUTO_DRIVE" != true ]; then
+    echo
+    echo "=============================================================="
+    echo " 매핑 끝. 이 터미널은 켜 두세요 (여기서 SLAM 이 돌아요)."
+    echo " 다른 터미널에서:  drive      (멈추기: Ctrl+C 또는 stop)"
+    echo " 매핑을 끝내려면 이 터미널에서 Ctrl+C"
+    echo "=============================================================="
+    wait "$MAP_PID"
+    echo "[!] 매핑(SLAM)이 스스로 꺼졌어요. 로그: tail -30 $LOG"
+    return
+  fi
+
+  # ---- start: 이어서 주행 (Enter 한 번). 끝나면 다시 / 속도 바꾸기 / q ----
+  while true; do
+    echo
+    echo "[주행] 차를 트랙에 두고 손을 떼고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
+    read -r -p "       Enter = 출발 / q = 끝내기 : " a
+    [ "$a" = q ] && exit 0
+    kill -0 "$MAP_PID" 2>/dev/null || { echo "[X] 매핑(SLAM)이 꺼져 있어요. 로그: tail -30 $LOG"; exit 1; }
+    trap 'true' INT          # 주행 중 Ctrl+C 는 주행만 멈추고 여기로 (SLAM 은 유지)
+    build_args drive "${DRIVE_ARGS[@]}"
+    echo "[*] 주행 시작 (멈추기: Ctrl+C, 또는 다른 터미널에서 stop)"
+    run "ros2 launch $R/$LAUNCH_REL $ARGS"
+    trap 'exit 0' INT TERM HUP
+    echo
+    read -r -p "주행 멈춤. Enter = 다시 / 새 속도 숫자(예: 0.8) / q = 끝내기 : " a
+    case "$a" in
+      q) exit 0 ;;
+      "") ;;
+      *[!0-9.]*) echo "[!] 숫자만 넣어요. 같은 설정으로 다시 갑니다." ;;
+      *) kept=(); for x in "${DRIVE_ARGS[@]}"; do case "$x" in v_max:=*) ;; *) kept+=("$x") ;; esac; done
+         DRIVE_ARGS=("${kept[@]}" "v_max:=$a"); echo "[*] v_max:=$a 로 바꿈" ;;
+    esac
+  done
 }
 
 # ---------------- ③ stop: 차만 멈추기 ----------------
@@ -205,17 +247,17 @@ do_stop() {
     sleep 2
     pgrep_ 'raceline_pursuit_real|mode:=drive' && pkillT_ 'raceline_pursuit_real|mode:=drive'
   fi
-  # 혹시 몰라 정지 명령을 직접 몇 번 더
-  if [ "$OUTPUT" = twist ]; then
-    q "timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}'" >/dev/null 2>&1
-  else
-    q "timeout 5 ros2 topic pub --times 5 -r 10 /limo/ack_cmd ackermann_msgs/msg/AckermannDrive '{speed: 0.0, steering_angle: 0.0}'" >/dev/null 2>&1
-  fi
+  # 혹시 몰라 정지 명령을 두 토픽에 직접 몇 번 더
+  q "timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}'" >/dev/null 2>&1 &
+  q "timeout 5 ros2 topic pub --times 5 -r 10 /limo/ack_cmd ackermann_msgs/msg/AckermannDrive '{speed: 0.0, steering_angle: 0.0}'" >/dev/null 2>&1
+  wait
   echo "[OK] 정지. SLAM 은 그대로라 ./team6.sh drive 로 다시 달릴 수 있어요 (전부 끄기: ./team6.sh stop all)"
 }
 
 cmd=$1; shift
 case "$cmd" in
+  start)
+    AUTO_DRIVE=true do_map "$@" ;;
   map)
     do_map "$@" ;;
   drive)
