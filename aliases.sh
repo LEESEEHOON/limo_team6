@@ -1,0 +1,14 @@
+# 팀6 LIMO 단축 명령 — 어느 폴더에서든 바로 사용 (LIMO1 은 컨테이너 밖, PRO 는 그냥)
+#   새 리모: curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash && . ~/Documents/team6/limo_team6/real/aliases.sh
+T6="$HOME/Documents/team6/limo_team6/real"
+
+alias start="$T6/team6.sh start"      # ★ 이것 하나: 매핑 → 경로 자동 생성 → Enter → 계속 주행
+alias map="$T6/team6.sh map"          # (따로) 매핑만, 끝나도 켜 둠
+alias drive="$T6/team6.sh drive"      # (따로) map 켜 둔 채 주행만
+alias stop="$T6/team6.sh stop"        # 차만 멈춤 (SLAM 유지)
+alias stopall="$T6/team6.sh stop all" # 전부 끄기
+alias race="$T6/team6.sh race"        # 비상 재시작 (출발 자리·방향에서)
+alias t6check="$T6/team6.sh check"    # 상태 확인
+alias t6status="$T6/team6.sh status"  # control_mode (1 = 코드, 3 = 리모컨)
+alias t6calib="$T6/team6.sh calib"    # 조향 보정값 측정 (map/start 를 켜 둔 채 다른 터미널에서)
+alias t6pull="git -C $HOME/Documents/team6/limo_team6 pull"   # 코드 최신으로
