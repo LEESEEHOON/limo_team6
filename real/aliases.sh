@@ -10,4 +10,5 @@ alias stopall="$T6/team6.sh stop all" # 전부 끄기
 alias race="$T6/team6.sh race"        # 비상 재시작 (출발 자리·방향에서)
 alias t6check="$T6/team6.sh check"    # 상태 확인
 alias t6status="$T6/team6.sh status"  # control_mode (1 = 코드, 3 = 리모컨)
+alias t6calib="$T6/team6.sh calib"    # 조향 보정값 측정 (map/start 를 켜 둔 채 다른 터미널에서)
 alias t6pull="git -C $HOME/Documents/team6/limo_team6 pull"   # 코드 최신으로

@@ -99,6 +99,18 @@ class RacelinePursuit(Node):
         self.scan_timeout = p('scan_timeout', 0.5).value    # 이 시간 동안 라이다가 안 오면 정지 [s]
         self.wheelbase = p('wheelbase', 0.20).value         # LIMO 축거 200 mm (시뮬은 0.24)
         self.max_steer = p('max_steer', 0.40).value        # 실제 한계 0.42보다 살짝 안쪽
+        # [조향 보정] 리모마다 명령보다 덜/더 꺾인다 (12/04 다른 팀 실측: PRO 0.40 명령 → 실제 약 0.29, 배율 0.725).
+        #   실제 조향 = steer_scale × (명령 − steer_trim)  →  명령 = 원하는 조향 / steer_scale + steer_trim
+        #   calib_steer.py(./team6.sh calib)로 재서 넣는다. 기본값 1.0 / 0.0 = 보정 없음(예전과 같음)
+        self.steer_scale = p('steer_scale', 1.0).value
+        self.steer_trim = p('steer_trim', 0.0).value
+        self.steer_cmd_max = p('steer_cmd_max', 0.51).value   # 보내는 조향 명령 상한 (PRO 드라이버: ÷1.215 후 ±0.42 → 약 0.51)
+        if self.steer_scale <= 0.0:
+            raise SystemExit('steer_scale 은 0보다 커야 함')
+        reach = (self.steer_cmd_max - abs(self.steer_trim)) * self.steer_scale   # 명령 상한으로 낼 수 있는 실제 조향
+        if reach < self.max_steer:
+            self.get_logger().warn(f'조향 보정: 명령 상한 {self.steer_cmd_max} 로는 실제 {reach:.2f} rad 까지만 → max_steer {self.max_steer} → {reach:.2f}')
+            self.max_steer = reach
         # 속도
         self.v_max = p('v_max', 1.0).value                 # 직선 최고 속도 (11/25 실물 LIMO2 PRO 1.0까지 확인)
         self.v_min = p('v_min', 0.12).value
@@ -107,6 +119,7 @@ class RacelinePursuit(Node):
         # Pure Pursuit
         self.ld_min = p('lookahead_min', 0.6).value
         self.ld_gain = p('lookahead_gain', 0.6).value      # Ld = ld_min + gain * v
+        self.ld_max = p('lookahead_max', 9.0).value        # Ld 상한 [m] (다른 팀 값: min 0.35, gain 0.55, max 0.85)
         # 로컬 플래너 (항상 동작)
         self.local_len = p('local_length', 2.0).value           # local path 길이 [m] (11/25 실물: 3.0은 먼 장애물에 너무 일찍 반응)
         self.d_max = p('offset_max', 0.6).value                 # 좌우 오프셋 후보 범위 [m]
@@ -908,7 +921,7 @@ class RacelinePursuit(Node):
         return (c * (gx - x) - s * (gy - y), s * (gx - x) + c * (gy - y))
 
     def _pure_pursuit(self, local, x, y, yaw, v_target):
-        ld = self.ld_min + self.ld_gain * v_target
+        ld = min(self.ld_min + self.ld_gain * v_target, self.ld_max)
         # local path 위에서 로봇과 가장 가까운 점부터 ld만큼 앞의 점
         i0 = int(np.argmin(np.hypot(local[:, 0] - x, local[:, 1] - y)))
         j = min(i0 + int(round(ld / 0.1)), len(local) - 1)
@@ -1001,8 +1014,16 @@ class RacelinePursuit(Node):
             msg.poses.append(ps)
         self.local_pub.publish(msg)
 
+    def _steer_cmd(self, steer):
+        """원하는 실제 조향 → 보낼 명령 (조향 보정). 정지 명령(0)에는 trim 을 넣지 않는다."""
+        if steer == 0.0 and self.v_cmd == 0.0:
+            return 0.0
+        s = steer / self.steer_scale + self.steer_trim
+        return max(-self.steer_cmd_max, min(self.steer_cmd_max, s))
+
     def _send(self, v, steer):
         self.v_cmd = float(v)
+        steer = self._steer_cmd(float(steer))
         if self.cmd_pub is not None:
             cmd = AckermannDrive()
             cmd.speed = float(v)

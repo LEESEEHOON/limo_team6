@@ -11,7 +11,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from ackermann_msgs.msg import AckermannDrive
 
-L, MAX = 0.20, 0.40   # 축거 [m], 최대 조향 [rad]
+L, MAX = 0.20, 0.51   # 축거 [m], 최대 조향 명령 [rad] (PRO 드라이버가 받는 상한. 주행 코드의 보정된 명령을 자르지 않게)
 
 
 class Relay(Node):

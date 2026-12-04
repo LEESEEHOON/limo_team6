@@ -8,7 +8,7 @@
 #   stopall  전부 끄기
 #
 #   따로 쓸 때: map (매핑만, 켜 둠) → 다른 터미널 drive (주행만) / race (비상: 출발 자리에서 SLAM 새로 + 주행)
-#   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨)
+#   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨) / calib (조향 보정값 측정, 다른 터미널에서)
 #   값: start v_max:=0.8   (주행 명령은 /cmd_vel 과 /limo/ack_cmd 둘 다로 보냄 → 어느 리모든 그대로)
 #   (alias 없이: ./team6.sh start / stop / stop all / map / drive / race / check / status / teleop)
 
@@ -292,6 +292,13 @@ case "$cmd" in
     run_launch race "$@" ;;
   loc)
     prepare; run_launch loc "$@" ;;
+  calib)   # 조향 보정값 측정 (SLAM 이 켜져 있어야 정확: map 또는 start 의 매핑 끝난 상태에서, 다른 터미널)
+    prepare
+    pgrep_ 'raceline_pursuit_real' && { echo "[X] 주행 중 → 먼저 stop"; exit 1; }
+    pgrep_ 'slam_toolbox' || echo "[!] SLAM 이 꺼져 있음 → 바퀴 odom 으로 재서 덜 정확 (map 을 켜 두고 하는 걸 추천)"
+    pgrep_ 'teleop_twist_keyboard' && { echo "[X] 키보드 조종(teleop)이 켜져 있음 → 끄고 다시"; exit 1; }
+    cargs=""; for x in "$@"; do cargs="$cargs $(printf '%q' "$x")"; done
+    run "python3 $R/calib_steer.py --output $OUTPUT$cargs" ;;
   teleop)
     prepare
     echo "[*] x 를 몇 번 눌러 속도 0.2~0.3 으로. i 전진, u/o 전진하며 좌우, k 정지 (PRO 는 control_mode 1 이어야 함)"
