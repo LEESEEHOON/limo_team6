@@ -10,12 +10,12 @@
 
 인자 (기본값)
   bringup:=true     false 면 wego teleop_launch.py 를 안 띄움 (이미 누가 띄웠을 때)
-  output:=ackermann ackermann → /limo/ack_cmd (LIMO2 PRO), twist → /cmd_vel (LIMO1)
+  output:=both      both → /limo/ack_cmd 와 /cmd_vel 둘 다 (리모마다 듣는 토픽이 달라서 기본), ackermann / twist 는 한쪽만
   v_max:=0.5        주행 최고 속도 [m/s]
   laps:=1           주행 바퀴 수 (0 = 계속)
   extra:=""         주행 코드에 더 넘길 값, 예: extra:="-p v_avoid:=0.6 -p steer_fast:=false"
   slam_delay:=8.0   bringup 뒤 SLAM 을 켜기까지 기다리는 시간 [s] (EKF/odom TF 가 뜰 시간)
-  relay:=true       output:=ackermann(PRO) 일 때 키보드 teleop(/cmd_vel) → /limo/ack_cmd 변환을 같이 켬
+  relay:=true       output 이 twist 가 아니면 키보드 teleop(/cmd_vel) → /limo/ack_cmd 변환을 같이 켬
   rviz:=false       true 면 RViz(real/mapping.rviz)도 켬. 리모에 화면이 있어야 함 (LIMO1 컨테이너는 안 됨)
 
 같이 켜지는 보조 프로그램 (map/race/loc): scan_fix.py (라이다 점 개수 고정 → /scan_fixed, SLAM 이 이걸 봄),
@@ -51,14 +51,15 @@ def _setup(context):
 
     # 1) bringup: 라이다, 바퀴, IMU, EKF(odom TF), 카메라
     if bringup:
-        acts.append(ExecuteProcess(cmd=['ros2', 'launch', 'wego', 'teleop_launch.py'], output='screen'))
+        # cwd 고정: 홈 폴더에 'wego' 폴더가 있으면 ros2 launch 가 그걸 파일 경로로 착각해서 실패함 (12/04 PRO)
+        acts.append(ExecuteProcess(cmd=['ros2', 'launch', 'wego', 'teleop_launch.py'], cwd=REAL, output='screen'))
 
     # 1-1) 보조 프로그램 (12/02 PRO 에서 필요했던 것)
     if mode != 'drive':
         # 라이다 점 개수 고정 (/scan → /scan_fixed). 없으면 248/249 개수 차이로 SLAM 이 스캔을 버려서 지도가 안 생김
         acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'scan_fix.py')], output='screen'))
         # 키보드 teleop(/cmd_vel) → /limo/ack_cmd. PRO(ackermann) 에서만. LIMO1 은 /cmd_vel 을 바로 들음
-        if g('output') == 'ackermann' and g('relay').lower() == 'true':
+        if g('output') != 'twist' and g('relay').lower() == 'true':
             acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'cmd_vel_to_ack.py')], output='screen'))
 
     # 2) SLAM (스캔은 /scan_fixed 를 봄)
@@ -104,7 +105,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='map', description=' | '.join(MODES)),
         DeclareLaunchArgument('bringup', default_value='true'),
-        DeclareLaunchArgument('output', default_value='ackermann', description='ackermann | twist'),
+        DeclareLaunchArgument('output', default_value='both', description='both | ackermann | twist'),
         DeclareLaunchArgument('v_max', default_value='0.5'),
         DeclareLaunchArgument('laps', default_value='1'),
         DeclareLaunchArgument('extra', default_value=''),
