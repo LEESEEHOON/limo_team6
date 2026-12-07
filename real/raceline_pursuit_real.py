@@ -57,6 +57,7 @@ import time
 
 import numpy as np
 import signal
+import threading
 import rclpy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
@@ -133,6 +134,9 @@ class RacelinePursuit(Node):
         self.half_len = p('half_length', 0.16).value
         self.half_wid = p('half_width', 0.11).value
         self.margin = p('safety_margin', 0.03).value            # 사각형 바깥 여유
+        # [12/06] 출발 구간 완화: 이미 벽·장애물에 margin 보다 붙어 있으면 모든 후보(전진·후진)가 '막힘'이 되어
+        #   벽 옆에서 영원히 멈췄다 (가짜 차 재현). 처음 start_relax[m] 동안은 '지금보다 가까워지지만 않으면' 허용.
+        self.start_relax = p('start_relax', 0.4).value
         self.front_ext = p('front_ext', 0.07).value             # 앞 범퍼로 늘어난 길이 [m] (12/03: 앞쪽만 약 7 cm). 사각형을 앞으로만 늘림
         self.motion_comp = p('motion_comp', True).value         # 라이다 찍은 순간 → 지금 위치로 점 옮기기 (돌 때 벽/장애물 구분 어긋남 방지)
         self.v_avoid = p('v_avoid', 0.8).value                   # 보조 조향 궤적(급회피)일 때 최고 속도 (11/25 실물 0.6 → 12/02 시뮬 공격 설정으로 0.8)
@@ -147,6 +151,7 @@ class RacelinePursuit(Node):
         self.steer_hold = p('steer_hold', 0.7).value            # 급회피 중엔 막힌 곳이 steer_trigger+이 값보다 멀어져야 끝냄 [m]
         self.reverse_dist = p('reverse_dist', 0.10).value       # 앞 장애물이 이보다 가까울 때만 후진 [m]
         self.wait_max = p('wait_max', 3.0).value                # 막혀서 기다리다 이 시간이 지나면 그때는 후진 [s]
+        self.ttc_stop_time = p('ttc_stop_time', 1.5).value      # TTC 브레이크로 이 시간 넘게 0 이면 '걸린 것' → 후진 복구 [s]
         self.w_block = p('w_block', 2.0).value                  # 비용: 끝까지 안 비어 있는 경로 (안 비어 있는 길이 1 m당)
         self.w_side = p('w_side', 0.6).value                    # 비용: 피하는 방향을 반대쪽으로 바꿈 (F1 '한 번만 움직이기')
         # [베르스타펜] A: 코너 안에서는 억지로 S자 급회피를 시작하지 않고 따라가다가 출구/직선에서 추월
@@ -229,6 +234,8 @@ class RacelinePursuit(Node):
         self.track_seq = -1
         self.n_moving_log = 0         # 로그: 움직이는 장애물을 본 횟수
         self.ttc_count = 0            # 로그: TTC 브레이크가 속도를 줄인 횟수
+        self.ttc_zero = False         # 이번 주기에 TTC 가 속도를 0으로 만들었나
+        self.ttc_zero_since = None    # TTC 로 0 이 계속된 시작 시각
         self.kind_prev = 'offset'     # 로그: 직전 경로 종류 (offset / steer)
         self.blocked_since = None     # 모든 후보가 막힌 시각 (기다림 → wait_max 뒤 후진)
         self.s_free = None            # 이번 주기 선택 경로가 막힌 거리 (끝까지 비었으면 None)
@@ -291,6 +298,8 @@ class RacelinePursuit(Node):
     def _load_wall_map(self):
         """Q1 지도에서 '벽 근처' 칸을 미리 표시해 둔다. 지도에 없던 라이다 점만 장애물로 보기 위함."""
         self.wall = None
+        self.occ_map = None      # 후진 검사용: 매핑 때 본 벽 칸 (PRO 라이다는 뒤 140°를 못 봄 → 지도로 안다)
+        self.pose_now = None
         if not self.use_wall_map:
             self.get_logger().info('벽 지도 끔 → 모든 라이다 점을 장애물로 취급')
             return
@@ -309,6 +318,7 @@ class RacelinePursuit(Node):
                 if dx * dx + dy * dy <= r * r:
                     near |= pad[r + dy:r + dy + h, r + dx:r + dx + w]
         self.wall = near | ~(occ | free)         # 벽 근처 + 매핑 때 못 본 곳(트랙 밖)
+        self.occ_map = occ
         self.get_logger().info(f'벽 지도 사용: {self.wall_map_path} ({w}x{h}, 벽 여유 {self.wall_tol:.2f} m)')
 
     def _is_wall(self, pm):
@@ -557,6 +567,7 @@ class RacelinePursuit(Node):
                 self.get_logger().info('map→base_link TF 대기 중...', throttle_duration_sec=2.0)
             return
         x, y, yaw = pose
+        self.pose_now = pose
         # 안전: 라이다가 없거나 끊겼으면 움직이지 않는다 (실물)
         if self.last_scan is None or (self.get_clock().now() - self.last_scan) > Duration(seconds=self.scan_timeout):
             self.get_logger().warn(f'{self.scan_topic} 라이다 수신 없음 → 정지 대기', throttle_duration_sec=2.0)
@@ -588,7 +599,7 @@ class RacelinePursuit(Node):
         # 후진 복구 중이면 그대로 후진
         if self.recovery_until is not None:
             if self.get_clock().now() < self.recovery_until:
-                if self._reverse_clear(self.recovery_steer):
+                if self._reverse_clear(self.recovery_steer, 0.08):     # 바로 뒤 8 cm 만 계속 확인
                     self._send(-self.reverse_speed, self.recovery_steer)
                 else:                                   # 뒤도 막힘 → 후진 중단
                     self.recovery_until = None
@@ -611,6 +622,18 @@ class RacelinePursuit(Node):
             self.stuck_ref = (now, x, y)
             dec = None
             stuck = True          # 실제로 걸려서 못 움직임 → 기다려도 소용없으니 바로 후진
+        # TTC 브레이크만 계속 0 을 내는 경우 (플래너는 '길 있음', TTC 는 '바로 닿음'): 속도 0 이라 위 끼임 감시가 안 걸려
+        # 영원히 멈춰 있었다 (12/04 PRO) → ttc_stop_time 넘게 계속되면 걸린 것으로 보고 후진 복구로 넘긴다.
+        if dec is not None and self.ttc_zero:
+            if self.ttc_zero_since is None:
+                self.ttc_zero_since = now
+            elif (now - self.ttc_zero_since) > Duration(seconds=self.ttc_stop_time):
+                self.get_logger().warn(f'TTC 브레이크로 {self.ttc_stop_time:.1f} s 넘게 멈춤 → 걸린 것으로 보고 후진 복구')
+                self.ttc_zero_since = None
+                dec = None
+                stuck = True
+        else:
+            self.ttc_zero_since = None
         if dec is None:
             # [레이싱] 후진은 시간 손해가 커서 최소화: 앞 장애물이 reverse_dist(10 cm) 안이거나
             # wait_max 동안 기다려도 안 풀릴 때만 후진. 그 전엔 멈춰서 기다린다 (다른 리모가 비킬 수 있음).
@@ -633,7 +656,7 @@ class RacelinePursuit(Node):
                 self._send(0.0, 0.0)
                 return
             self.get_logger().warn(f'로컬 경로 없음 → 후진 복구 (조향 {self.recovery_steer:+.2f})')
-            self.recovery_until = self.get_clock().now() + Duration(seconds=self.recovery_time)
+            self.recovery_until = self.get_clock().now() + Duration(seconds=getattr(self, 'recovery_dur', self.recovery_time))
             self._send(-self.reverse_speed, self.recovery_steer)
             return
         v, steer, kind, d_sel = dec
@@ -660,6 +683,7 @@ class RacelinePursuit(Node):
         """로컬 플래너 → 추종. 반환 (v, steer, 종류, d) 또는 None(모든 후보 막힘).
         종류 'offset': raceline 오프셋 경로를 Pure Pursuit로 추종 / 'steer': 보조 조향 궤적을 그대로 따름."""
         v_target = float(self.v_ref[self.idx])
+        self.ttc_zero = False
         ob, pm, is_obs = self._obstacles(x, y, yaw)
         if len(ob):     # 차체와 가장 가까운 장애물 점 (기록용)
             here = self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), ob[is_obs]) if is_obs.any() else 9.0
@@ -701,6 +725,7 @@ class RacelinePursuit(Node):
         # [TTC] 지금 명령대로 가면 어디서 닿나 → 그 전에 멈출 수 있는 속도로 제한
         if self.use_ttc and len(pm):
             v_safe = self._ttc_speed(x, y, yaw, v, steer, pm, vel)
+            self.ttc_zero = v_safe < 0.05
             if v_safe < v:
                 self.ttc_count += 1
                 self.get_logger().warn(f'TTC 브레이크: {v:.2f} → {v_safe:.2f} m/s', throttle_duration_sec=1.0)
@@ -783,7 +808,7 @@ class RacelinePursuit(Node):
                             dist = self._box_dist(path[:, 0], path[:, 1], heading, pm)  # (자세, 점)
                         dmin = dist.min(axis=1)
                         # 닿는 기준은 벽·장애물 모두 margin. pass_margin은 아래 비용으로만 (B: 넓은 틈이 있으면 그쪽, 틈이 하나뿐이면 그대로 통과)
-                        blocked = dmin < self.margin
+                        blocked = dmin < self._margins(sl[:len(dmin)], float(dmin[0]))
                         if d_t == 0.0 and sc == scales[0]:
                             self.raceline_blocked = bool(blocked.any())
                         if blocked.any():
@@ -877,6 +902,7 @@ class RacelinePursuit(Node):
         obs = ob[sel]
         goal = self._rejoin_target(x, y, yaw, ob[sel & is_obs] if len(ob) else ob)   # [A] 복귀점은 장애물만 보고
         steers = np.linspace(-self.max_steer, self.max_steer, 11)
+        here = self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), obs) if len(obs) else 5.0
         best = None
         # 1.6 m 궤적이 전부 막히면 더 짧은 궤적으로 다시 찾는다 (좁은 코너에서 조금씩 전진)
         for dist in (self.dwa_dist, 1.0, 0.6):
@@ -884,9 +910,13 @@ class RacelinePursuit(Node):
             for s1 in steers:
                 for s2 in steers:
                     tx, ty, th = self._rollout(s1, s2, d1, 0.1, dist)
-                    clear = self._box_clearance(tx, ty, th, obs) if len(obs) else 5.0
-                    if clear < self.margin:
-                        continue
+                    if len(obs):
+                        pc = self._box_clearance(tx, ty, th, obs, per_pose=True)
+                        if (pc < self._margins(np.arange(1, len(pc) + 1) * 0.1, here)).any():
+                            continue
+                        clear = float(pc.min())
+                    else:
+                        clear = 5.0
                     cost = (math.hypot(goal[0] - tx[-1], goal[1] - ty[-1])
                             + 0.08 / (clear + 0.05) + 0.15 * abs(s1 - self.prev_steer))
                     if best is None or cost < best[0]:
@@ -923,6 +953,7 @@ class RacelinePursuit(Node):
     def _pure_pursuit(self, local, x, y, yaw, v_target):
         ld = min(self.ld_min + self.ld_gain * v_target, self.ld_max)
         # local path 위에서 로봇과 가장 가까운 점부터 ld만큼 앞의 점
+        # (12/06 가짜 차 시험: 뒷바퀴축 기준·명령 지연 보상은 오히려 벽 여유가 줄어 넣지 않음)
         i0 = int(np.argmin(np.hypot(local[:, 0] - x, local[:, 1] - y)))
         j = min(i0 + int(round(ld / 0.1)), len(local) - 1)
         gx, gy = local[j]
@@ -935,7 +966,8 @@ class RacelinePursuit(Node):
         # [D] 지금 조향으로 도는 곡률의 횡가속도 한계 (예전: 핸들 각도에 비례해 최대 50% 감속 → 코너 이중 감속)
         k_cmd = abs(math.tan(steer)) / self.wheelbase
         v = min(v_target, math.sqrt(self.a_lat_max / max(k_cmd, 1e-6)))
-        return steer, max(self.v_min, v)
+        # 늦은 브레이크가 v_min 보다 낮게 원하면 그대로 (예전: 항상 v_min 이상 → 막힌 곳으로 0.12 m/s 로 다가감)
+        return steer, (max(self.v_min, v) if v_target >= self.v_min else max(v, 0.0))
 
     def _rollout(self, s1, s2, d1, ds, dist):
         """앞 d1[m]는 조향 s1, 나머지는 s2로 가는 궤적 (base_link 기준 x, y, heading).
@@ -963,6 +995,11 @@ class RacelinePursuit(Node):
         inside = np.minimum(np.maximum(lx, ly), 0)
         return outside + inside
 
+    def _margins(self, s, here):
+        """경로 위 거리 s[m]별 필요한 여유. 처음 start_relax 동안은 지금 여유(here)보다 0.5 cm 이상 가까워지지만 않으면 됨."""
+        relaxed = min(self.margin, max(here - 0.005, 0.0))
+        return np.where(np.asarray(s) < self.start_relax, relaxed, self.margin)
+
     def _box_clearance(self, tx, ty, th, obs, per_pose=False):
         """궤적 위 각 자세에서 차체 사각형과 장애물 점 사이 최소 여유[m]. 음수면 사각형 안(충돌).
         per_pose=True면 자세별 여유 배열을 돌려준다."""
@@ -986,7 +1023,34 @@ class RacelinePursuit(Node):
         if not len(obs):
             return True
         tx, ty, th = self._rollout(steer, steer, 1.0, 0.05, -dist)
-        return self._box_clearance(tx, ty, th, obs) >= self.margin
+        here = self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), obs)
+        pc = self._box_clearance(tx, ty, th, obs, per_pose=True)
+        if not (pc >= self._margins(np.arange(1, len(pc) + 1) * 0.05, here)).all():
+            return False
+        # [12/06] 라이다가 못 보는 뒤쪽은 매핑 때 저장한 벽 지도로 검사 (예전: 안 보이면 '비었다'고 보고 후진)
+        if self.occ_map is not None and self.pose_now is not None:
+            x, y, yaw = self.pose_now
+            c, s = math.cos(yaw), math.sin(yaw)
+            m = self.margin
+            ex = np.linspace(-self.half_len - m, 0.0, 6)            # 차 뒤 절반 테두리 (+ 여유)
+            ey = np.linspace(-self.half_wid - m, self.half_wid + m, 5)
+            bx = np.r_[ex, ex, np.full(5, -self.half_len - m)]
+            by = np.r_[np.full(6, self.half_wid + m), np.full(6, -self.half_wid - m), ey]
+            # 지금 자세(0)도 같이 검사해서, 지금보다 벽 칸에 더 많이 걸리는 후진만 거절 (옆벽에 붙은 채 빠져나오는 건 허용)
+            px, py, pt = np.r_[0.0, tx], np.r_[0.0, ty], np.r_[0.0, th]
+            ct, st = np.cos(pt)[:, None], np.sin(pt)[:, None]
+            qx, qy = px[:, None] + ct * bx - st * by, py[:, None] + st * bx + ct * by
+            mx, my = x + c * qx - s * qy, y + s * qx + c * qy
+            col = np.floor((mx - self.wall_ox) / self.wall_res).astype(int)
+            row = np.floor((my - self.wall_oy) / self.wall_res).astype(int)
+            h, w = self.occ_map.shape
+            ok = (row >= 0) & (row < h) & (col >= 0) & (col < w)
+            hit = np.zeros(row.shape, bool)
+            hit[ok] = self.occ_map[row[ok], col[ok]]
+            n_hit = hit.sum(axis=1)
+            if (n_hit[1:] > n_hit[0]).any():
+                return False
+        return True
 
     def _choose_reverse_steer(self, x, y, yaw):
         """후진하면서 앞머리가 global path 1.5 m 앞 점 쪽으로 돌도록 조향을 고른다.
@@ -994,10 +1058,15 @@ class RacelinePursuit(Node):
         (gx, gy), _ = self._point_ahead(1.5)
         gyb = math.sin(-yaw) * (gx - x) + math.cos(-yaw) * (gy - y)   # 목표의 로봇 기준 좌우 위치
         want = -math.copysign(1.0, gyb) if abs(gyb) > 0.05 else 0.0
-        for steer in (want * self.max_steer, want * 0.5 * self.max_steer, 0.0,
-                      -want * 0.5 * self.max_steer):
-            if self._reverse_clear(steer):
-                return steer
+        # [12/06] 실제로 후진할 거리(속도 × 시간)로 검사하고, 안 되면 절반만 후진 (예전: 항상 0.35 m 로 검사 →
+        #   뒤 20 cm 안에 벽이 있으면 18 cm 후진도 못 하고 '앞뒤 모두 막힘'으로 멈춤)
+        plan = self.reverse_speed * self.recovery_time
+        for dist in (plan, 0.5 * plan):
+            for steer in (want * self.max_steer, want * 0.5 * self.max_steer, 0.0,
+                          -want * 0.5 * self.max_steer):
+                if self._reverse_clear(steer, dist + 0.03):
+                    self.recovery_dur = dist / max(self.reverse_speed, 1e-3)
+                    return steer
         return None
 
     # ------------------------------------------------------------------ 유틸
@@ -1062,7 +1131,24 @@ def main():
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = RacelinePursuit()
 
+    def _hard_exit():
+        # 안전장치: 종료 신호 뒤 2초 안에 안 꺼지면(신호가 어딘가에서 묻힘) 정지 명령을 보내고 강제 종료.
+        # 12/06 가짜 차 시험에서 timeout 의 SIGTERM 뒤에도 48분 동안 계속 달린 일이 한 번 있었음 (재현은 안 됨)
+        try:
+            node.finished = True          # 주행 루프(_control)가 더는 명령을 안 내게 먼저 막고
+            time.sleep(0.1)
+            for _ in range(5):            # 그다음 정지 명령 (섞이지 않게)
+                node._stop()
+                time.sleep(0.02)
+        finally:
+            os._exit(0)
+
     def _quit(*_):
+        if not getattr(_quit, 'armed', False):
+            _quit.armed = True
+            t = threading.Timer(2.0, _hard_exit)
+            t.daemon = True
+            t.start()
         raise KeyboardInterrupt
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _quit)

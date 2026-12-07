@@ -47,7 +47,7 @@ slam_toolbox:
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1  
     link_scan_maximum_distance: 1.5
-    loop_search_maximum_distance: 3.0
+    loop_search_maximum_distance: 1.0    # [12/06] 3.0 → 1.0: 평행한 직선(1.8 m 간격)을 같은 곳으로 착각해 잘못 이어 붙음 → 지도 1.4 m 틀어짐 (가짜 차 재현). 위치추정 설정과 같은 값
     do_loop_closing: true 
     loop_match_minimum_chain_size: 10           
     loop_match_maximum_variance_coarse: 3.0  

@@ -117,8 +117,47 @@ class Grid:
         return L, R, n
 
 
+
+def signed_curvature(xy):
+    a, b, c = np.roll(xy, 1, axis=0), xy, np.roll(xy, -1, axis=0)
+    ab, bc, ac = (np.hypot(*(b - a).T), np.hypot(*(c - b).T), np.hypot(*(c - a).T))
+    cross = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    return 2 * cross / np.maximum(ab * bc * ac, 1e-9)                 # + = 왼쪽으로 도는 중
+
+
+def min_curvature_line(xy, grid, keep, log, reps=4, iters=6000, ds=0.2):
+    """최소 곡률 레이싱 라인 (numpy 만, 리모에서 바로 실행).
+    기준선(중앙선) 점마다 왼쪽 법선으로 α 만큼 옮긴 선의 곡률 ≈ κ + α'' + κ²α (κ = 기준선 곡률, + = 왼쪽 회전).
+    좌우 벽까지 keep 이상 남기는 범위에서 Σ(곡률)² 최소 → 상자 제약 최소제곱, 가속 투영 경사법(FISTA).
+    옮기면 기준선이 바뀌므로 reps 번 다시 푼다. Raceline-Optimization(최소 곡률)과 같은 목표를 단순화한 것."""
+    for _ in range(reps):
+        xy = resample(xy, ds)
+        n_pts = len(xy)
+        L, R, nrm = grid.widths(xy, max_d=2.0)
+        lo, hi = -(R - keep), (L - keep)
+        narrow = lo > hi                                           # keep 을 못 지킬 만큼 좁은 곳 → 가운데
+        mid = (L - R) / 2
+        lo, hi = np.where(narrow, mid, lo), np.where(narrow, mid, hi)
+        kr = smooth1d(signed_curvature(xy), 3)
+        idx = np.arange(n_pts)
+        M = np.zeros((n_pts, n_pts))
+        M[idx, (idx - 1) % n_pts] = 1.0 / ds ** 2
+        M[idx, idx] = -2.0 / ds ** 2 + kr ** 2
+        M[idx, (idx + 1) % n_pts] = 1.0 / ds ** 2
+        H, g = M.T @ M, M.T @ kr
+        lam = np.linalg.eigvalsh(H).max()
+        a = np.clip(np.zeros(n_pts), lo, hi)
+        z, t = a.copy(), 1.0
+        for _ in range(iters):
+            a_new = np.clip(z - (H @ z + g) / lam, lo, hi)
+            t_new = 0.5 * (1 + math.sqrt(1 + 4 * t * t))
+            z = a_new + (t - 1) / t_new * (a_new - a)
+            a, t = a_new, t_new
+        xy = xy + nrm * a[:, None]
+    return resample(smooth(resample(xy, ds), 3), ds)      # 벽 제약으로 생긴 잔떨림만 살짝 (속도 계획이 튀지 않게)
+
 # ---------------------------------------------------------------------- 레이싱 라인 생성
-def build(path, grid: Grid, log):
+def build(path, grid: Grid, log, kmax=1.6, line='auto', keep=0.25):
     # 1. 기록 경로 정리: 0.2 m 간격 + 이동평균
     xy = smooth(resample(path, 0.2), 7)
 
@@ -129,11 +168,6 @@ def build(path, grid: Grid, log):
         L, R, n = grid.widths(xy, max_d=2.0)
         shift = smooth1d(np.clip((L - R) / 2, -0.2, 0.2), 11)
         xy = smooth(resample(xy + n * shift[:, None], 0.2), 5)
-    # 너무 급하게 꺾인 곳(회전반경 0.4 m 미만)이 남아 있으면 더 다듬는다
-    for _ in range(10):
-        if curvature(xy).max() < 2.5:
-            break
-        xy = smooth(xy, 5)
     L0, R0, _ = grid.widths(xy)
     log(f'중앙선 {len(xy)}점, 길이 {len(xy) * 0.2:.1f} m, '
         f'트랙 폭 최소 {(L0 + R0).min():.2f} m / 평균 {(L0 + R0).mean():.2f} m')
@@ -185,15 +219,35 @@ def build(path, grid: Grid, log):
         # 결과 검사: 벽과 0.15 m 이상 떨어져 있고, 곡률이 LIMO 한계(반경 0.59 m) 안쪽인지
         rl = resample(raceline, 0.2)
         rL, rR, _ = grid.widths(rl)
-        kmax = float(curvature(rl).max())
+        k_rl = float(curvature(rl).max())
         ok_wall = float(np.minimum(rL, rR).min())
-        if ok_wall >= 0.15 and kmax <= 1.7:
+        if ok_wall >= 0.15 and k_rl <= kmax:
             final, kind = rl, '최적 레이싱 라인'
             break
-        why = f'검사 불통과 (벽까지 최소 {ok_wall:.2f} m, 최대 곡률 {kmax:.2f})'
+        why = f'검사 불통과 (벽까지 최소 {ok_wall:.2f} m, 최대 곡률 {k_rl:.2f})'
         log(f'  {why}')
-    if kind != '최적 레이싱 라인':
-        log(f'최적화 결과 사용 안 함 → 중앙선으로 대체')
+    k_center = float(smooth1d(curvature(centerline), 3).max())
+    if kind != '최적 레이싱 라인' and line == 'auto' and k_center <= kmax:
+        log(f'중앙선 최대 곡률 {k_center:.2f} ≤ 차 한계 {kmax} → 중앙선 그대로 (최소 곡률 라인은 길어서 랩이 느려짐)')
+    elif kind != '최적 레이싱 라인' and line in ('auto', 'mincurv'):
+        # [12/06] 중앙선 코너가 차 한계보다 급하면, 최적화 도구가 없는 리모에서도 최소 곡률 라인을 직접 계산
+        #   (예전: 중앙선 그대로 → 좁은 트랙에서 반경 0.46 m 코너 → 차가 못 돌아 바깥 벽으로)
+        try:
+            mc = min_curvature_line(centerline, grid, keep, log)
+            mL, mR, _ = grid.widths(mc)
+            wall_min = float(np.minimum(mL, mR).min())
+            k_c, k_mc = float(smooth1d(curvature(centerline), 3).max()), float(smooth1d(curvature(mc), 3).max())
+            log(f'최소 곡률 라인: 최대 곡률 {k_c:.2f} → {k_mc:.2f} (반경 {1 / k_c:.2f} → {1 / k_mc:.2f} m), '
+                f'길이 {len(centerline) * 0.2:.1f} → {len(mc) * 0.2:.1f} m, 벽까지 최소 {wall_min:.2f} m (목표 {keep})')
+            if wall_min >= keep - 0.05 and k_mc < k_c:
+                final, kind = mc, '최소 곡률 라인(리모에서 계산)'
+        except Exception as e:      # noqa: BLE001
+            log(f'최소 곡률 라인 계산 실패: {e}')
+    if kind == '중앙선(최적화 실패 시 대체)':
+        log('최적화 결과 사용 안 함 → 중앙선으로 대체')
+    k_fin = float(smooth1d(curvature(final), 3).max())
+    if k_fin > kmax:
+        log(f'[!] 경로 최대 곡률 {k_fin:.2f} > 차 한계 {kmax} (반경 {1 / k_fin:.2f} m < {1 / kmax:.2f} m) → 그 코너는 차가 못 따라갈 수 있음')
 
     np.savetxt(OUT_CSV, np.column_stack([final, np.full(len(final), 0.3)]), fmt='%.4f', delimiter=',')
     _preview(grid, centerline, final)
@@ -227,6 +281,12 @@ class LapRecorder(Node):
         self.min_lap = self.declare_parameter('min_lap_length', 10.0).value
         self.close_r = self.declare_parameter('close_radius', 1.0).value   # 출발점에서 이 거리 안으로 오면 한 바퀴
         self.near_r = self.declare_parameter('near_radius', 2.0).value     # 이 안을 스쳐 지나가거나 멈춰도 한 바퀴
+        # [12/06] 출발 때와 같은 방향(±same_dir_deg)으로 지나갈 때만 한 바퀴. 반대 방향 직선이 출발점 옆을 지나가도 안 끝나게
+        self.same_dir = math.cos(math.radians(self.declare_parameter('same_dir_deg', 60.0).value))
+        self.kmax = self.declare_parameter('kmax', 1.6).value               # 차가 돌 수 있는 최대 곡률 (반경 1/kmax m), 경고용
+        self.line = self.declare_parameter('line', 'auto').value            # auto(중앙선이 너무 급할 때만 최소 곡률) | mincurv(항상) | center(예전)
+        self.keep = self.declare_parameter('wall_keep', 0.25).value         # 최소 곡률 라인이 벽까지 남길 거리 [m] (차 반폭 0.11 + 여유)
+        self.yaws = []
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(OccupancyGrid, '/map', self._on_map,
@@ -259,10 +319,13 @@ class LapRecorder(Node):
             self.get_logger().info('map→base_link 대기 중 (SLAM 켜져 있나요?)', throttle_duration_sec=3.0)
             return
         p = np.array([t.transform.translation.x, t.transform.translation.y])
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        same = (not self.yaws) or math.cos(yaw - self.yaws[0]) > self.same_dir
         now = self.get_clock().now()
         if self.pts and np.hypot(*(p - self.pts[-1])) < 0.05:
             # 출발점 근처에서 3초 이상 멈춰 있으면 한 바퀴 끝으로 본다
-            if (self.travel > self.min_lap and self.last_move is not None
+            if (self.travel > self.min_lap and self.last_move is not None and same
                     and np.hypot(*(p - self.pts[0])) < self.near_r
                     and now - self.last_move > Duration(seconds=3.0)):
                 self._close('출발점 근처에서 멈춤')
@@ -271,12 +334,16 @@ class LapRecorder(Node):
         if self.pts:
             self.travel += float(np.hypot(*(p - self.pts[-1])))
         self.pts.append(p)
+        self.yaws.append(yaw)
         if self.travel >= self.next_log:
             self.get_logger().info(f'기록 중: {self.travel:.0f} m')
             self.next_log += 5.0
         if self.travel <= self.min_lap:
             return
         d = float(np.hypot(*(p - self.pts[0])))
+        if not same:                         # 반대 방향으로 출발점 옆을 지나가는 중 → 한 바퀴 아님
+            self.best_d = float('inf')
+            return
         if d < self.close_r:
             self._close(f'출발점 {self.close_r:.1f} m 안')
         elif d < self.near_r:
@@ -299,13 +366,15 @@ class LapRecorder(Node):
         seg = np.hypot(*np.diff(pts, axis=0).T)
         travel = np.concatenate([[0.0], np.cumsum(seg)])
         dist = np.hypot(pts[:, 0] - pts[0, 0], pts[:, 1] - pts[0, 1])
-        cand = np.nonzero((travel > self.min_lap) & (dist < self.near_r))[0]
+        yw = np.array(self.yaws)
+        same = np.cos(yw - yw[0]) > self.same_dir if len(yw) == len(pts) else np.ones(len(pts), bool)
+        cand = np.nonzero((travel > self.min_lap) & (dist < self.near_r) & same)[0]
         if not len(cand):
             return pts
         # 출발점 근처로 처음 들어온 구간 안에서 가장 가까운 점
         first = cand[0]
         end = first
-        while end + 1 < len(pts) and dist[end + 1] < self.near_r:
+        while end + 1 < len(pts) and dist[end + 1] < self.near_r and same[end + 1]:
             end += 1
         cut = first + int(np.argmin(dist[first:end + 1]))
         if cut < len(pts) - 1:
@@ -320,7 +389,7 @@ class LapRecorder(Node):
             self.get_logger().error(f'기록이 부족해요 ({self.travel:.1f} m, 지도 {"있음" if self.map_msg else "없음"}).')
             return
         grid = Grid(self.map_msg)
-        kind = build(self._one_lap(), grid, self.get_logger().info)
+        kind = build(self._one_lap(), grid, self.get_logger().info, self.kmax, self.line, self.keep)
         self._save_grid(grid)
         self._save_map()
         self.get_logger().info(f'완료 [{kind}]. 이제 실행: python3 {os.path.join(HERE, "raceline_pursuit_real.py")}')
