@@ -7,6 +7,7 @@
   drive  raceline_pursuit_real.py 만                          → map 을 켜 둔 채 다른 터미널에서 (Q1 주행)
   race   bringup + SLAM(매핑) + raceline_pursuit_real.py      → 새로 켜서 바로 주행 (Q2). 매핑 때 출발한 자리·방향에 두고 시작
   loc    bringup + SLAM(위치추정, maps/q1_map) + 주행          → race 와 같지만 저장한 지도를 씀. 역시 같은 자리·방향에서 시작
+  slam   bringup + SLAM(매핑)만                               → start 에서 '저장된 맵으로 주행'을 고를 때 (경로 기록 안 함, 주행은 drive 로)
 
 인자 (기본값)
   bringup:=true     false 면 wego teleop_launch.py 를 안 띄움 (이미 누가 띄웠을 때)
@@ -31,7 +32,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # .../limo_team6/real
-MODES = ('map', 'drive', 'race', 'loc')
+MODES = ('map', 'drive', 'race', 'loc', 'slam')
 
 
 def _float_str(s):
@@ -64,7 +65,7 @@ def _setup(context):
 
     # 2) SLAM (스캔은 /scan_fixed 를 봄)
     fixed = {'scan_topic': '/scan_fixed'}
-    if mode in ('map', 'race'):
+    if mode in ('map', 'race', 'slam'):
         slam = Node(package='slam_toolbox', executable='async_slam_toolbox_node', name='slam_toolbox',
                     output='screen', parameters=[os.path.join(REAL, 'mapper_params_online_async.yaml'), fixed])
     elif mode == 'loc':
@@ -91,7 +92,7 @@ def _setup(context):
         acts.append(TimerAction(period=t0 + 5.0, actions=[
             ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'build_raceline_real.py')],
                            cwd=REAL, output='screen')]))
-    else:
+    elif mode != 'slam':
         cmd = ['python3', '-u', os.path.join(REAL, 'raceline_pursuit_real.py'), '--ros-args',
                '-p', f'output:={g("output")}',
                '-p', f'v_max:={_float_str(g("v_max"))}',

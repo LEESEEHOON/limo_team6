@@ -2,7 +2,7 @@
 #   새 리모: curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash && . ~/Documents/team6/limo_team6/real/aliases.sh
 T6="$HOME/Documents/team6/limo_team6/real"
 
-alias start="$T6/team6.sh start"      # ★ 이것 하나: 매핑 → 경로 자동 생성 → Enter → 계속 주행
+alias start="$T6/team6.sh start"      # ★ 이것 하나: 매핑 → 경로 자동 생성 → Enter → 계속 주행 (저장된 맵이 있으면 o = 그걸로 바로)
 alias map="$T6/team6.sh map"          # (따로) 매핑만, 끝나도 켜 둠
 alias drive="$T6/team6.sh drive"      # (따로) map 켜 둔 채 주행만
 alias stop="$T6/team6.sh stop"        # 차만 멈춤 (SLAM 유지)

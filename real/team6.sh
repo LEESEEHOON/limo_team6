@@ -4,6 +4,8 @@
 #   start    ★ 이것 하나: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 자동 생성
 #              → Enter → 자율주행 (멈출 때까지 계속, 바퀴마다 랩타임) → Ctrl+C 로 멈추면 Enter 다시 / 숫자로 속도 / q 끝
 #              PRO 는 RViz 도 자동 (노트북에 띄우려면 ssh -X 로 접속). 리모컨으로 돌 거면 start teleop:=false
+#              저장된 경로가 있으면 start 가 먼저 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로 바로 주행 (매핑 출발 자리·방향에 두고)
+#              묻지 않고 바로: start map:=new / start map:=old
 #              start loc:=true → 매핑이 끝나면 지도를 고정하고 위치추정만 하며 주행 (옵션, 실차 시험 전)
 #   stop     다른 터미널에서 차만 멈추기 (start 화면은 메뉴로 돌아감)
 #   stopall  전부 끄기
@@ -163,20 +165,48 @@ do_map() {
   if pgrep_ 'slam_toolbox'; then
     echo "[X] SLAM 이 이미 켜져 있음 (다른 터미널의 map/race?). 다시 매핑하려면 ./team6.sh stop all 후 다시"; exit 1
   fi
-  use_teleop=true; use_loc=false
-  kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; loc:=true) use_loc=true ;; loc:=false) ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
+  use_teleop=true; use_loc=false; reuse=""
+  kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; loc:=true) use_loc=true ;; loc:=false) ;;
+    map:=old) reuse=true ;; map:=new) reuse=false ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
   DRIVE_ARGS=("$@")
   CSV="$R/q1_raceline_real.csv"
+
+  # ---- start: 저장된 맵(글로벌 패스 + 벽 지도)이 있으면 새로 매핑할지, 그걸로 바로 달릴지 ----
+  # 저장된 맵으로 달릴 때도 SLAM 은 새로 켠다(위치추정 loc 은 12/06 시험에서 오차 18 cm~1 m 로 더 나빴음).
+  # 새 SLAM 은 켠 자리가 원점이라, 차를 처음 매핑을 시작한 자리·방향에 두면 저장된 경로 좌표와 맞는다 (race 와 같은 원리).
+  if [ "$AUTO_DRIVE" = true ] && [ "$reuse" != false ]; then
+    if [ -f "$CSV" ] && [ -f "$R/maps/q1_grid.npz" ]; then
+      if [ -z "$reuse" ]; then
+        echo "[맵] 저장된 맵이 있어요: $(date -d @"$(stat -c %Y "$CSV")" '+%m/%d %H:%M') 에 만든 경로 ($CSV)"
+        read -r -p "     Enter = 새로 매핑 (한 바퀴 teleop) / o = 저장된 맵으로 바로 주행 : " a
+        [ "$a" = o ] && reuse=true || reuse=false
+      fi
+    elif [ "$reuse" = true ]; then
+      echo "[X] 저장된 맵이 없음 ($CSV 또는 maps/q1_grid.npz) → map:=old 빼고 start 로 새로 매핑"; exit 1
+    fi
+  fi
+  if [ "$reuse" = true ]; then
+    echo
+    echo "[!] 저장된 맵으로 주행: 차를 '처음 매핑을 시작한 자리'에 '같은 방향'으로 두세요."
+    echo "    (SLAM 은 켠 자리를 원점으로 잡아서, 자리가 다르면 경로가 통째로 어긋나요. 매핑이 끝나 멈춘 자리 말고 출발점)"
+    read -r -p "    놓았으면 Enter / q = 취소 : " a
+    [ "$a" = q ] && exit 0
+  fi
   LOG=/tmp/team6_map.log
   [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
   T0=$(date +%s)
   trap 'map_cleanup; exit 0' EXIT
   trap 'exit 0' INT TERM HUP
 
-  # 1) 매핑을 뒤에서 켜기
-  build_args map "$@"
+  # 1) 매핑을 뒤에서 켜기 (저장된 맵으로 달릴 땐 경로 기록 없이 SLAM 만)
+  if [ "$reuse" = true ]; then
+    build_args slam "$@"
+    echo "[1/2] SLAM 켜는 중 (bringup + 스캔 고정 + SLAM, 경로는 저장된 것 사용). 로그: tail -f $LOG"
+  else
+    build_args map "$@"
+    echo "[1/4] 매핑 켜는 중 (bringup + 스캔 고정 + SLAM + 경로 기록). 로그: tail -f $LOG"
+  fi
   MAP_BRINGUP=$b
-  echo "[1/4] 매핑 켜는 중 (bringup + 스캔 고정 + SLAM + 경로 기록). 로그: tail -f $LOG"
   echo "      노트북에서 지도·경로 보기 (노트북 터미널): bash ~/Documents/team6/limo_team6/real/laptop_rviz.sh"
   if [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
@@ -188,7 +218,8 @@ do_map() {
   MAP_PID=$!
 
   # 2) SLAM 이 스캔을 받기 시작할 때까지
-  echo -n "[2/4] SLAM 준비 기다리는 중"
+  [ "$reuse" = true ] && STEP="[1/2]" || STEP="[2/4]"
+  echo -n "$STEP SLAM 준비 기다리는 중"
   ok=""
   odom_ok=""
   for i in $(seq 90); do
@@ -214,9 +245,13 @@ do_map() {
   fi
   sleep 3
   grep -q 'expected' "$LOG" && echo "[!] 'expected ...' 경고가 있음 → 스캔 개수 문제일 수 있음 (check 로 /scan_fixed 확인)"
-  echo "[OK] SLAM 준비됨. 지금부터 기록돼요."
+  if [ "$reuse" = true ]; then echo "[OK] SLAM 준비됨."; else echo "[OK] SLAM 준비됨. 지금부터 기록돼요."; fi
 
-  # 3) 한 바퀴: teleop (기록되면 자동 종료) 또는 리모컨
+  # 3) 한 바퀴: teleop (기록되면 자동 종료) 또는 리모컨 — 저장된 맵으로 달릴 땐 건너뜀
+  if [ "$reuse" = true ]; then
+    echo "[2/2] 저장된 경로로 주행 준비됨: $CSV"
+    echo "      노트북 RViz: 주행을 시작하면 저장된 경로(파란 선)가 뜸 → 라이다 점이 트랙 벽과 맞게 경로가 놓였는지 확인"
+  else
   lap_done() { [ -f "$CSV" ] && [ "$(stat -c %Y "$CSV")" -ge "$T0" ]; }
   if [ "$use_teleop" = true ]; then
     ( while true; do
@@ -244,6 +279,7 @@ do_map() {
   fi
   grep '완료' "$LOG" | tail -1
   echo "[4/4] 글로벌 패스 저장됨: $CSV  (그림: q1_raceline_real.png)"
+  fi
   if [ "$AUTO_DRIVE" != true ]; then
     echo
     echo "=============================================================="

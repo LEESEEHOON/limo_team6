@@ -15,6 +15,7 @@ alias 설정 후에는 어느 폴더에서든 `map` / `drive` / `stop` / `stopal
 | 할 일 | 명령 |
 | --- | --- |
 | **★ 전부 (이것 하나)** | `start` → 매핑 → teleop 한 바퀴(자동 종료) → 경로 자동 생성 → Enter → 계속 주행 → Ctrl+C 로 멈추면 Enter/속도/q |
+| **저장된 맵으로 다시** | `start` → `o` (또는 `start map:=old`). 차를 처음 매핑을 시작한 자리·같은 방향에 두면 매핑 없이 바로 주행 |
 | 차만 멈추기 / 전부 끄기 | `stop` / `stopall` (다른 터미널에서) |
 | 따로 하기 | 터미널 1 `map`, 터미널 2 `drive` |
 | 비상 재시작 | `race` (출발 자리·방향에서) |
@@ -23,7 +24,7 @@ alias 설정 후에는 어느 폴더에서든 `map` / `drive` / `stop` / `stopal
 
 - 컨테이너가 없으면 만들고, 빠진 패키지(EKF용 `libgeographic19`, `ros-humble-geographic-msgs` 등)는 알아서 설치한다.
 - 누가 bringup 을 이미 띄웠으면 새로 띄우지 않고 그걸 쓴다 (두 개 띄우면 `Check sum failed`).
-- 주행 명령은 `/cmd_vel` 과 `/limo/ack_cmd` 둘 다로 보낸다 (`output:=both`, 리모마다 듣는 토픽이 달라서). PRO 는 map/start 때 RViz 자동.
+- 주행 명령은 `/cmd_vel` 과 `/limo/ack_cmd` 둘 다로 보낸다 (`output:=both`, 리모마다 듣는 토픽이 달라서). 리모 화면 RViz 는 기본으로 꺼져 있음(`rviz:=true` 로 켬). 노트북에서는 `laptop_rviz.sh`.
 - 값 바꾸기: `./team6.sh race v_max:=0.8 laps:=3 extra:="-p v_avoid:=0.6 -p steer_fast:=false"`
 - 끄기: 주행은 Ctrl+C 또는 `./team6.sh stop`, 전부는 `./team6.sh stop all` (안 끄면 다음 bringup 과 충돌).
 
