@@ -103,8 +103,9 @@ class RacelinePursuit(Node):
         # [조향 보정] 리모마다 명령보다 덜/더 꺾인다 (12/04 다른 팀 실측: PRO 0.40 명령 → 실제 약 0.29, 배율 0.725).
         #   실제 조향 = steer_scale × (명령 − steer_trim)  →  명령 = 원하는 조향 / steer_scale + steer_trim
         #   calib_steer.py(./team6.sh calib)로 재서 넣는다. 기본값 1.0 / 0.0 = 보정 없음(예전과 같음)
-        self.steer_scale = p('steer_scale', 1.0).value
-        self.steer_trim = p('steer_trim', 0.0).value
+        # [12/07 기본값] 팀 PRO(172.20.10.9) calib 실측: 명령 0.3/0.5 → 배율 0.41, 쏠림 +0.0237. 다른 리모는 calib 로 재서 extra 로 덮어쓸 것
+        self.steer_scale = p('steer_scale', 0.41).value
+        self.steer_trim = p('steer_trim', 0.0237).value
         self.steer_cmd_max = p('steer_cmd_max', 0.51).value   # 보내는 조향 명령 상한 (PRO 드라이버: ÷1.215 후 ±0.42 → 약 0.51)
         if self.steer_scale <= 0.0:
             raise SystemExit('steer_scale 은 0보다 커야 함')
@@ -186,7 +187,7 @@ class RacelinePursuit(Node):
         self.dwa_dist = p('dwa_dist', 1.6).value                # 보조 후보(조향 궤적) 예측 거리 [m]
         self.rejoin_clear = p('rejoin_clear', 0.5).value        # 복귀점: 장애물에서 이만큼 떨어진 경로점
         self.rejoin_extra = p('rejoin_extra', 0.8).value        # 그 점에서 경로를 따라 더 앞으로
-        self.recovery_time = p('recovery_time', 1.5).value      # 막혔을 때 후진 시간 [s]
+        self.recovery_time = p('recovery_time', 3.0).value      # 막혔을 때 후진 시간 [s] (12/07: 1.5 → 3.0, 약 36 cm. 좁은 U턴에서 앞뒤 반복이 줄어듦)
         self.reverse_speed = p('reverse_speed', 0.12).value     # 후진 속도 [m/s]
         # 기타
         self.laps = p('laps', 1).value                     # 0이면 무한 반복

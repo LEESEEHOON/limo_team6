@@ -9,7 +9,7 @@
 #   stopall  전부 끄기
 #
 #   따로 쓸 때: map (매핑만, 켜 둠) → 다른 터미널 drive (주행만) / race (비상: 출발 자리에서 SLAM 새로 + 주행)
-#   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨) / calib (조향 보정값 측정, 다른 터미널에서)
+#   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨) / track (주행 중 경로 이탈 cm, 다른 터미널) / calib (조향 보정값 측정, 다른 터미널에서)
 #   값: start v_max:=0.8   (주행 명령은 /cmd_vel 과 /limo/ack_cmd 둘 다로 보냄 → 어느 리모든 그대로)
 #   (alias 없이: ./team6.sh start / stop / stop all / map / drive / race / check / status / teleop)
 
@@ -81,8 +81,7 @@ find_display() {   # RViz 를 띄울 화면 찾기 (PRO)
 
 build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   mode=$1; shift
-  # PRO 는 map 때 RViz 도 기본으로 켬 (끄려면 map rviz:=false). 화면을 못 찾으면 RViz 만 안 뜨고 나머지는 그대로
-  if [ "$mode" = map ] && [ "$ROBOT" = PRO ] && ! printf '%s\n' "$@" | grep -q '^rviz:='; then set -- "$@" 'rviz:=true'; fi
+  # 리모 화면 RViz 는 기본으로 끔 (12/07: 리모 계산 여유. 지도는 노트북 laptop_rviz.sh 로). 켜려면 start rviz:=true
   if printf '%s\n' "$@" | grep -qx 'rviz:=true'; then
     if [ "$mode" = drive ]; then
       kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done; set -- "${kept[@]}"
@@ -143,6 +142,7 @@ do_map() {
   build_args map "$@"
   MAP_BRINGUP=$b
   echo "[1/4] 매핑 켜는 중 (bringup + 스캔 고정 + SLAM + 경로 기록). 로그: tail -f $LOG"
+  echo "      노트북에서 지도·경로 보기 (노트북 터미널): bash ~/Documents/team6/limo_team6/real/laptop_rviz.sh"
   if [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
@@ -338,6 +338,9 @@ case "$cmd" in
     pgrep_ 'teleop_twist_keyboard' && { echo "[X] 키보드 조종(teleop)이 켜져 있음 → 끄고 다시"; exit 1; }
     cargs=""; for x in "$@"; do cargs="$cargs $(printf '%q' "$x")"; done
     run "python3 $R/calib_steer.py --output $OUTPUT$cargs" ;;
+  track)   # 글로벌 패스를 얼마나 잘 따라가는지 숫자로 (주행 중 다른 터미널에서, 보기만 함)
+    prepare
+    run "python3 $R/track_check.py" ;;
   teleop)
     prepare
     echo "[*] x 를 몇 번 눌러 속도 0.2~0.3 으로. i 전진, u/o 전진하며 좌우, k 정지 (PRO 는 control_mode 1 이어야 함)"

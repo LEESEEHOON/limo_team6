@@ -33,7 +33,8 @@ from rclpy.node import Node
 from rclpy.duration import Duration
 from rclpy.time import Time
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
+from geometry_msgs.msg import PoseStamped
 from tf2_ros import Buffer, TransformListener
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -418,12 +419,39 @@ class LapRecorder(Node):
             self.get_logger().error(f'지도 저장 실패: {e}')
 
 
+def _publish_plan_forever(node):
+    """[12/07] 경로를 만든 뒤 /plan 으로 계속 내보낸다 → 주행 전에도 RViz(리모·노트북)에 글로벌 패스가 보임.
+    주행 코드도 같은 /plan 을 내보내므로 겹쳐도 같은 선. Ctrl+C(또는 start 의 정리)로 끝남."""
+    xy = np.loadtxt(OUT_CSV, delimiter=',', ndmin=2)[:, :2]
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    pub = node.create_publisher(Path, '/plan', qos)
+
+    def tick():
+        msg = Path()
+        msg.header.frame_id = 'map'
+        msg.header.stamp = node.get_clock().now().to_msg()
+        for x, y in np.vstack([xy, xy[:1]]):
+            ps = PoseStamped()
+            ps.header = msg.header
+            ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+            ps.pose.orientation.w = 1.0
+            msg.poses.append(ps)
+        pub.publish(msg)
+    tick()
+    node.create_timer(2.0, tick)
+    node.get_logger().info('글로벌 패스를 /plan 으로 계속 보냄 (RViz 에서 보임). 끄려면 Ctrl+C')
+    while rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.5)
+
+
 def main():
     rclpy.init()
     node = LapRecorder()
     try:
         while rclpy.ok() and not node.done:
             rclpy.spin_once(node, timeout_sec=0.1)
+        if node.done and os.path.exists(OUT_CSV) and node.declare_parameter('publish_plan', True).value:
+            _publish_plan_forever(node)
     except KeyboardInterrupt:
         node.get_logger().info('Ctrl+C → 지금까지 기록으로 생성 시도')
         node.finish()
