@@ -146,7 +146,9 @@ do_map() {
   if [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
-    bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+    # 별도 세션(setsid): 주행 중 Ctrl+C 가 매핑 쪽 ROS 노드(SLAM 등)까지 가서 같이 꺼지던 문제 (12/07 PRO).
+    # ros2 launch 자체는 Ctrl+C 를 무시하지만 그 안의 노드들은 Ctrl+C 를 직접 받아 종료한다 (진짜 rclpy 노드로 재현 확인)
+    setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   fi
   MAP_PID=$!
 
