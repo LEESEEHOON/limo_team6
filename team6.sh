@@ -4,6 +4,7 @@
 #   start    ★ 이것 하나: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 자동 생성
 #              → Enter → 자율주행 (멈출 때까지 계속, 바퀴마다 랩타임) → Ctrl+C 로 멈추면 Enter 다시 / 숫자로 속도 / q 끝
 #              PRO 는 RViz 도 자동 (노트북에 띄우려면 ssh -X 로 접속). 리모컨으로 돌 거면 start teleop:=false
+#              start loc:=true → 매핑이 끝나면 지도를 고정하고 위치추정만 하며 주행 (옵션, 실차 시험 전)
 #   stop     다른 터미널에서 차만 멈추기 (start 화면은 메뉴로 돌아감)
 #   stopall  전부 끄기
 #
@@ -128,8 +129,8 @@ do_map() {
   if pgrep_ 'slam_toolbox'; then
     echo "[X] SLAM 이 이미 켜져 있음 (다른 터미널의 map/race?). 다시 매핑하려면 ./team6.sh stop all 후 다시"; exit 1
   fi
-  use_teleop=true
-  kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
+  use_teleop=true; use_loc=false
+  kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; loc:=true) use_loc=true ;; loc:=false) ;; *) kept+=("$a") ;; esac; done; set -- "${kept[@]}"
   DRIVE_ARGS=("$@")
   CSV="$R/q1_raceline_real.csv"
   LOG=/tmp/team6_map.log
@@ -186,11 +187,13 @@ do_map() {
         sleep 1
       done ) &
     WATCH_PID=$!
+    TTY_SAVED=$(stty -g 2>/dev/null)      # teleop 이 강제로 꺼지면 터미널 설정이 안 돌아와 Enter 가 안 먹음 (12/04) → 저장해 두고 복원
     while true; do
       echo
       echo "[3/4] teleop: x 를 몇 번 눌러 속도 0.2~0.3 → 천천히 한 바퀴 → 출발점 1m 안에서 멈춤"
       echo "      (PRO 는 control_mode 1 이어야 함. 한 바퀴가 기록되면 teleop 이 자동으로 꺼져요)"
       run "ros2 run teleop_twist_keyboard teleop_twist_keyboard"
+      stty "$TTY_SAVED" 2>/dev/null || stty sane 2>/dev/null
       lap_done && break
       echo; echo "[!] 아직 한 바퀴가 기록되지 않았어요."
       read -r -p "    Enter = teleop 다시 켜기 / q = 전부 끄고 나가기 : " a
@@ -216,6 +219,9 @@ do_map() {
     return
   fi
 
+  # ---- start loc:=true: 매핑 SLAM 을 끄고 저장한 지도로 위치추정만 (지도 고정) ----
+  if [ "$use_loc" = true ]; then switch_to_loc || exit 1; fi
+
   # ---- start: 이어서 주행 (Enter 한 번). 끝나면 다시 / 속도 바꾸기 / q ----
   while true; do
     echo
@@ -238,6 +244,38 @@ do_map() {
          DRIVE_ARGS=("${kept[@]}" "v_max:=$a"); echo "[*] v_max:=$a 로 바꿈" ;;
     esac
   done
+}
+
+# ---------------- start loc:=true: 매핑이 끝나면 위치추정 모드로 (지도 고정) ----------------
+# 매핑 SLAM 을 주행 중에도 켜 두면 사람·다른 리모가 지도에 섞이고 위치가 튈 수 있다.
+# → 지금 위치(map 기준)를 시작 자세로 넣고, 저장한 포즈그래프(maps/q1_map)로 slam_toolbox 위치추정 노드를 띄운다.
+switch_to_loc() {
+  local base="$R/maps/q1_map" pose ok=""
+  if [ "$ROBOT" = LIMO1 ]; then
+    sudo docker exec "$C" test -f "$base.posegraph" || { echo "[!] 지도 파일($base.posegraph)이 없어 위치추정 전환 안 함 → 매핑 SLAM 그대로 주행"; return 0; }
+  else
+    [ -f "$base.posegraph" ] || { echo "[!] 지도 파일($base.posegraph)이 없어 위치추정 전환 안 함 → 매핑 SLAM 그대로 주행"; return 0; }
+  fi
+  pose=$(q "timeout 6 ros2 run tf2_ros tf2_echo map base_link 2>/dev/null" | awk '
+    /Translation/ { gsub(/[\[\],]/, " "); tx = $3; ty = $4 }
+    /RPY \(radian\)/ { gsub(/[\[\],]/, " "); if (tx != "") { print tx "," ty "," $8; exit } }')
+  [ -n "$pose" ] || { echo "[X] 지금 위치(map→base_link)를 못 읽음 → 위치추정 전환 실패. stopall 후 race 로 다시"; return 1; }
+  echo "[*] 위치추정 모드로 전환: 매핑 SLAM 끄고 지도 고정 (시작 자세 $pose)"
+  pkill_ 'async_slam_toolbox_node'; sleep 2
+  local cmd="ros2 run slam_toolbox localization_slam_toolbox_node --ros-args --params-file $R/mapper_params_localization.yaml -p scan_topic:=/scan_fixed -p map_file_name:=$base -p map_start_pose:=[$pose] -p use_sim_time:=false"
+  if [ "$ROBOT" = LIMO1 ]; then
+    sudo docker exec "$C" bash -c "$ENV $cmd" > /tmp/team6_loc.log 2>&1 &
+  else
+    bash -c "$ENV $cmd" > /tmp/team6_loc.log 2>&1 &
+  fi
+  echo -n "[*] 위치추정 준비 기다리는 중"
+  for i in $(seq 15); do
+    sleep 2; echo -n "."
+    if q "timeout 3 ros2 run tf2_ros tf2_echo map odom 2>/dev/null" | grep -q Translation; then ok=1; break; fi
+  done
+  echo
+  [ -n "$ok" ] || { echo "[X] 30초 안에 위치추정(map→odom)이 안 나옴. 로그: tail -30 /tmp/team6_loc.log → stopall 후 start(loc 없이) 또는 race"; return 1; }
+  echo "[OK] 위치추정 모드. RViz 에서 라이다가 지도 벽과 겹치는지 보고 출발하세요."
 }
 
 # ---------------- ③ stop: 차만 멈추기 ----------------
