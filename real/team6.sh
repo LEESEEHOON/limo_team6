@@ -228,7 +228,8 @@ do_map() {
     echo "[주행] 차를 트랙에 두고 손을 떼고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
     read -r -p "       Enter = 출발 / q = 끝내기 : " a
     [ "$a" = q ] && exit 0
-    kill -0 "$MAP_PID" 2>/dev/null || { echo "[X] 매핑(SLAM)이 꺼져 있어요. 로그: tail -30 $LOG"; exit 1; }
+    # 감싼 프로세스(MAP_PID)가 아니라 실제 SLAM 이 살아 있는지로 판단 (12/07 PRO: SLAM 은 살아 있는데 '꺼져 있어요'로 다 꺼버림)
+    pgrep_ 'slam_toolbox' || { echo "[X] 매핑(SLAM)이 꺼져 있어요. 로그: tail -30 $LOG  (차를 출발 자리·방향에 두고 race 로 다시 달릴 수 있음)"; exit 1; }
     trap 'true' INT          # 주행 중 Ctrl+C 는 주행만 멈추고 여기로 (SLAM 은 유지)
     build_args drive "${DRIVE_ARGS[@]}"
     echo "[*] 주행 시작 (멈추기: Ctrl+C, 또는 다른 터미널에서 stop)"
