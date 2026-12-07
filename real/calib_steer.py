@@ -143,6 +143,7 @@ def main():
     ap.add_argument('--frame', default='map', help='위치 기준 프레임 (SLAM 이 꺼져 있으면 odom 으로 대신 잼)')
     ap.add_argument('--stop-dist', type=float, default=0.35)
     ap.add_argument('--yes', action='store_true', help='Enter 확인 없이 바로 (시험용)')
+    ap.add_argument('--save', default='', help='결과를 이 파일에 저장 (team6.sh 가 리모별로 자동 적용). 이상한 값이면 저장 안 함')
     a = ap.parse_args()
 
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -183,8 +184,17 @@ def main():
         print('\n================ 결과 ================')
         print(f' steer_scale = {scale:.3f}   (1보다 작으면 명령보다 덜 꺾임)')
         print(f' steer_trim  = {trim:+.4f} rad (+ 면 직진할 때 오른쪽으로 쏠림 → 왼쪽으로 보정)')
-        if not 0.4 < scale < 1.6:
+        ok = 0.25 < scale < 1.6 and abs(trim) < 0.15        # 12/07 팀 PRO 실측 0.38~0.42 도 정상 범위
+        if not ok:
             print(' [!] 배율이 너무 이상함 → 미끄러졌거나 SLAM 이 튀었을 수 있음. 한 번 더 재 보세요')
+        if a.save:
+            if ok:
+                with open(a.save, 'w') as f:
+                    f.write(f'steer_scale {scale:.3f}\nsteer_trim {trim:+.4f}\n'
+                            f'measured {time.strftime("%Y-%m-%d %H:%M")} steer {a.steer} speed {a.speed}\n')
+                print(f' 저장: {a.save} → 이 리모에서 start/drive/race 가 자동으로 씀')
+            else:
+                print(' 이상한 값이라 저장 안 함 (기존 값·기본값 그대로)')
         print(' 주행에 넣기 (보정이 들어간 주행 코드에서):')
         print(f'   start extra:="-p steer_scale:={scale:.3f} -p steer_trim:={trim:+.4f}"')
         print('=====================================')

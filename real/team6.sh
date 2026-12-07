@@ -9,6 +9,7 @@
 #   stopall  전부 끄기
 #
 #   따로 쓸 때: map (매핑만, 켜 둠) → 다른 터미널 drive (주행만) / race (비상: 출발 자리에서 SLAM 새로 + 주행)
+#   조향 보정: 리모마다 calib 결과를 ~/Documents/team6/steer_calib_<리모번호>.txt 에 저장, start/drive/race 가 자동 적용 (처음이면 start 가 잴지 물음)
 #   확인: t6check (상태) / t6status (control_mode 1 = 코드, 3 = 리모컨) / track (주행 중 경로 이탈 cm, 다른 터미널) / calib (조향 보정값 측정, 다른 터미널에서)
 #   값: start v_max:=0.8   (주행 명령은 /cmd_vel 과 /limo/ack_cmd 둘 다로 보냄 → 어느 리모든 그대로)
 #   (alias 없이: ./team6.sh start / stop / stop all / map / drive / race / check / status / teleop)
@@ -67,6 +68,30 @@ else
 fi
 
 [ -f "$R/$LAUNCH_REL" ] || { echo "[X] $R/$LAUNCH_REL 없음 → git clone / git pull 먼저"; exit 1; }
+
+# ---------------- 리모별 조향 보정값 (calib 결과를 저장해 두고 자동 적용) ----------------
+# 리모마다 조향이 덜 꺾이는 정도가 달라서(12/07 팀 PRO 0.41, 다른 팀 PRO 0.725) 리모 고유 번호(/etc/machine-id)로 구분해 저장.
+# 파일은 저장소 밖(~/Documents/team6)이라 git pull 에 안 지워짐. LIMO1 은 같은 경로가 컨테이너에도 보임.
+RID=$(cut -c1-12 /etc/machine-id 2>/dev/null || hostname)
+CALF="$(dirname "$(dirname "$R")")/steer_calib_$RID.txt"
+calib_extra() {   # 저장값이 있으면 "-p steer_scale:=.. -p steer_trim:=.." (없으면 빈 문자열 → 코드 기본값 0.41)
+  [ -f "$CALF" ] || return 0
+  awk '$1=="steer_scale"{s=$2} $1=="steer_trim"{t=$2} END{if(s!="") printf "-p steer_scale:=%s -p steer_trim:=%s", s, t}' "$CALF"
+}
+ensure_calib() {  # start: 저장값이 없으면 지금 잴지 묻는다 (매핑이 끝난 뒤 = SLAM 이 켜져 있을 때가 정확)
+  if [ -f "$CALF" ]; then
+    echo "[*] 조향 보정: 이 리모 저장값 사용 ($(calib_extra), $(awk '$1=="measured"{print $2, $3}' "$CALF") 측정)"
+    return 0
+  fi
+  echo
+  echo "[보정] 이 리모($RID)의 조향 보정값이 아직 없어요. 한 번 재 두면 다음부터 start 가 자동으로 씁니다."
+  echo "       차가 왼쪽·오른쪽으로 4초씩 돕니다 (0.25 m/s). 차 앞 1.5 m·옆 1 m 를 비우고, 한 명은 리모컨(비상정지) 대기."
+  read -r -p "       Enter = 측정 / s = 건너뛰기(기본값 0.41 로 주행) : " a
+  [ "$a" = s ] && { echo "[*] 측정 건너뜀 → 코드 기본값(0.41 / 0.0237) 사용"; return 0; }
+  run "python3 $R/calib_steer.py --output $OUTPUT --save $CALF"
+  [ -f "$CALF" ] && echo "[OK] 저장됨: $CALF" || echo "[!] 저장 안 됨 → 기본값으로 주행 (나중에 다른 터미널에서 ./team6.sh calib 로 다시)"
+  echo "[*] 차를 경로(트랙 가운데) 위에 다시 두세요."
+}
 # 어느 폴더에서 쳐도 되게: 홈 폴더에 'wego' 폴더가 있으면 ros2 launch wego ... 가 그걸 파일로 착각해서 bringup 이 안 켜짐 (12/04 PRO)
 cd "$HERE" 2>/dev/null
 
@@ -98,6 +123,16 @@ build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   if [ "$mode" = drive ]; then b=false
   elif pgrep_ 'lib/limo_base/limo_base'; then
     echo "[*] bringup 이 이미 떠 있음 → 그대로 사용 (두 개 띄우면 시리얼 checksum 에러)"; b=false
+  fi
+  # 주행(drive/race/loc): 이 리모의 저장된 조향 보정값을 extra 에 자동으로 (사용자가 extra 로 steer_scale 을 주면 그걸 우선)
+  if [ "$mode" != map ]; then
+    ce=$(calib_extra)
+    if [ -n "$ce" ] && ! printf '%s\n' "$@" | grep -q 'steer_scale'; then
+      kept=(); found=""
+      for a in "$@"; do case "$a" in extra:=*) kept+=("$a $ce"); found=1 ;; *) kept+=("$a") ;; esac; done
+      [ -z "$found" ] && kept+=("extra:=$ce")
+      set -- "${kept[@]}"
+    fi
   fi
   ARGS="mode:=$mode bringup:=$b output:=$OUTPUT"
   for a in "$@"; do ARGS="$ARGS $(printf '%q' "$a")"; done
@@ -221,6 +256,9 @@ do_map() {
     return
   fi
 
+  # ---- start: 이 리모 조향 보정값 (없으면 지금 잴지 묻기) ----
+  ensure_calib
+
   # ---- start loc:=true: 매핑 SLAM 을 끄고 저장한 지도로 위치추정만 (지도 고정) ----
   if [ "$use_loc" = true ]; then switch_to_loc || exit 1; fi
 
@@ -339,7 +377,7 @@ case "$cmd" in
     pgrep_ 'slam_toolbox' || echo "[!] SLAM 이 꺼져 있음 → 바퀴 odom 으로 재서 덜 정확 (map 을 켜 두고 하는 걸 추천)"
     pgrep_ 'teleop_twist_keyboard' && { echo "[X] 키보드 조종(teleop)이 켜져 있음 → 끄고 다시"; exit 1; }
     cargs=""; for x in "$@"; do cargs="$cargs $(printf '%q' "$x")"; done
-    run "python3 $R/calib_steer.py --output $OUTPUT$cargs" ;;
+    run "python3 $R/calib_steer.py --output $OUTPUT --save $CALF$cargs" ;;
   track)   # 글로벌 패스를 얼마나 잘 따라가는지 숫자로 (주행 중 다른 터미널에서, 보기만 함)
     prepare
     run "python3 $R/track_check.py" ;;
