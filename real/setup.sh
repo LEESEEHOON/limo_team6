@@ -30,4 +30,4 @@ fi
 
 echo
 echo "[OK] 준비 끝 ($(whoami)@$(hostname), 최신 커밋: $(git -C "$REPO" log -1 --format='%h %s' 2>/dev/null))"
-echo "     다음: map  (터미널 1)  →  drive v_max:=0.5  (터미널 2)  →  stop"
+echo "     다음: start   (저장된 맵이 있으면 o = 그걸로 바로 주행)"

@@ -1,12 +1,13 @@
 #!/bin/bash
 # 팀6 LIMO 실행 (LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분, 어느 폴더에서 쳐도 됨)
 #
-#   start    ★ 이것 하나: bringup + SLAM → teleop 한 바퀴(기록되면 자동 종료) → 글로벌 패스 자동 생성
-#              → Enter → 자율주행 (멈출 때까지 계속, 바퀴마다 랩타임) → Ctrl+C 로 멈추면 Enter 다시 / 숫자로 속도 / q 끝
-#              PRO 는 RViz 도 자동 (노트북에 띄우려면 ssh -X 로 접속). 리모컨으로 돌 거면 start teleop:=false
-#              저장된 경로가 있으면 start 가 먼저 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로 바로 주행 (매핑 출발 자리·방향에 두고)
-#              묻지 않고 바로: start map:=new / start map:=old
-#              start loc:=true → 매핑이 끝나면 지도를 고정하고 위치추정만 하며 주행 (옵션, 실차 시험 전)
+#   start    ★ 시험용 (12/09): 조교님 지도(real/given_map/*.pgm·yaml)로 매핑 없이
+#              → 글로벌 패스 자동 생성 → bringup + 위치추정(localizer.py) → 차가 놓인 자리·방향을 지도에서 찾음
+#              → 조향 보정(처음 리모만) → Enter → 자율주행 (주행 방향 = 처음 차가 보는 방향)
+#              → Ctrl+C 로 멈추면 손으로 차를 고쳐 놓고 Enter 다시 / 숫자로 속도 / q 끝
+#              위치추정은 계속 켜져 있어 손으로 조금 옮겨도 따라감. Enter 때 한 번 더 확인하고 안 맞으면 자동으로 다시 찾음
+#   mapstart 예전 방식: bringup + SLAM → teleop 한 바퀴 → 글로벌 패스 → Enter → 주행 (연습 지도 maps/practice_map.* 도 저장
+#              → 조교님 지도가 없을 때 start 가 이걸 씀). 저장된 경로가 있으면 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로
 #   stop     다른 터미널에서 차만 멈추기 (start 화면은 메뉴로 돌아감)
 #   stopall  전부 끄기
 #
@@ -19,7 +20,7 @@
 HERE=$(cd "$(dirname "$0")" && pwd)
 LAUNCH_REL=launch/team6.launch.py
 DOMAIN='export ROS_DOMAIN_ID=6; export ROS_LOCALHOST_ONLY=0;'
-PKILL_PAT='ros2 launch|slam_toolbox|build_raceline_real|raceline_pursuit_real|teleop_twist_keyboard|scan_fix.py|cmd_vel_to_ack.py|limo_base|ydlidar|ekf_node|component_container|robot_state_publisher|joint_state_publisher|static_transform_publisher'
+PKILL_PAT='ros2 launch|slam_toolbox|localizer.py|build_raceline_real|raceline_pursuit_real|teleop_twist_keyboard|scan_fix.py|cmd_vel_to_ack.py|limo_base|ydlidar|ekf_node|component_container|robot_state_publisher|joint_state_publisher|static_transform_publisher'
 
 if [ "$(whoami)" = "agilex" ]; then
   # ---------------- LIMO1: 도커 컨테이너 안에서 실행 ----------------
@@ -150,8 +151,8 @@ run_launch() {   # 화면에 보이게 (Ctrl+C 로 끔)
 map_cleanup() {
   [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
   [ -n "$SUDO_PID" ] && kill "$SUDO_PID" 2>/dev/null
-  echo; echo "[*] 매핑(SLAM) 끄는 중... (주행 중이었다면 주행도 멈춤)"
-  OURS='raceline_pursuit_real|teleop_twist_keyboard|team6.launch.py|scan_fix.py|cmd_vel_to_ack.py|slam_toolbox|build_raceline_real|rviz2'
+  echo; echo "[*] 끄는 중 (SLAM·위치추정, 주행 중이었다면 주행도 멈춤)..."
+  OURS='raceline_pursuit_real|teleop_twist_keyboard|team6.launch.py|scan_fix.py|cmd_vel_to_ack.py|slam_toolbox|localizer.py|build_raceline_real|rviz2'
   [ "$MAP_BRINGUP" = true ] && OURS="$OURS|teleop_launch.py|limo_base|ydlidar|ekf_node|component_container|robot_state_publisher|joint_state_publisher|static_transform_publisher"
   pkill_ 'raceline_pursuit_real|teleop_twist_keyboard'
   pkill_ 'team6.launch.py'
@@ -162,8 +163,8 @@ map_cleanup() {
 
 do_map() {
   prepare
-  if pgrep_ 'slam_toolbox'; then
-    echo "[X] SLAM 이 이미 켜져 있음 (다른 터미널의 map/race?). 다시 매핑하려면 ./team6.sh stop all 후 다시"; exit 1
+  if pgrep_ 'slam_toolbox|localizer.py'; then
+    echo "[X] SLAM/위치추정이 이미 켜져 있음 (다른 터미널의 map/race?). 다시 매핑하려면 ./team6.sh stop all 후 다시"; exit 1
   fi
   use_teleop=true; use_loc=false; reuse=""
   kept=(); for a in "$@"; do case "$a" in teleop:=false) use_teleop=false ;; loc:=true) use_loc=true ;; loc:=false) ;;
@@ -355,6 +356,113 @@ switch_to_loc() {
   echo "[OK] 위치추정 모드. RViz 에서 라이다가 지도 벽과 겹치는지 보고 출발하세요."
 }
 
+# ---------------- start (12/09 시험): 조교님 지도 → 위치추정 → 조향 보정 → Enter → 주행 ----------------
+loc_said() { grep -c "$1" "$LOG" 2>/dev/null; }
+loc_last() { grep "$1" "$LOG" | tail -1 | sed 's/.*\[loc\]/  [위치]/'; }
+# 출발 전 위치 확인: 지금 위치가 라이다와 맞으면 그대로, 안 맞으면(손으로 많이 옮김) 위치추정이 지도 전체에서 다시 찾는다
+loc_check() {
+  local c0 n0 line
+  c0=$(loc_said '\[loc\] 위치 확인: 그대로'); n0=$(loc_said '\[loc\] 위치 찾음 #\|위치를 확실히 못 찾음')
+  q "ros2 topic pub --once /team6/check std_msgs/msg/Empty '{}'" >/dev/null 2>&1
+  for _ in $(seq 40); do
+    [ "$(loc_said '\[loc\] 위치 확인: 그대로')" -gt "$c0" ] && { loc_last '\[loc\] 위치 확인: 그대로'; return 0; }
+    if [ "$(loc_said '\[loc\] 위치 찾음 #\|위치를 확실히 못 찾음')" -gt "$n0" ]; then
+      line=$(loc_last '\[loc\] 위치 찾음 #\|위치를 확실히 못 찾음'); echo "$line"
+      echo "$line" | grep -q '애매\|못 찾음' && return 1
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "  [!] 위치추정이 20초 동안 답이 없음 (로그: tail -30 $LOG)"; return 1
+}
+
+do_given() {
+  prepare
+  if pgrep_ 'slam_toolbox|localizer.py'; then
+    echo "[X] SLAM/위치추정이 이미 켜져 있음 (다른 터미널의 start/map?) → ./team6.sh stop all 후 다시"; exit 1
+  fi
+  DRIVE_ARGS=("$@")
+  CSV="$R/q1_raceline_real.csv"
+  LOG=/tmp/team6_given.log
+  # 1) 지도: real/given_map/ 의 yaml (조교님 지도). 없으면 mapstart 로 만든 연습 지도
+  Y=$(ls -t "$R"/given_map/*.yaml 2>/dev/null | head -1)
+  if [ -z "$Y" ] && [ -f "$R/maps/practice_map.yaml" ]; then
+    Y="$R/maps/practice_map.yaml"; echo "[!] real/given_map/ 에 조교님 지도가 없어 연습 지도(mapstart 로 만든 것)를 씀"
+  fi
+  if [ -z "$Y" ]; then
+    echo "[X] 지도가 없음: real/given_map/ 에 조교님 pgm·yaml 을 넣고 GitHub 에 올린 뒤 리모에서 t6pull"
+    echo "    (연습: mapstart 로 한 바퀴 매핑하면 연습 지도가 생겨서 start 가 그걸 씀)"; exit 1
+  fi
+  echo "[1/4] 지도: $Y"
+  # 2) 글로벌 패스: 지도나 코드가 바뀌었을 때만 새로 만든다
+  SRC="$(dirname "$(dirname "$R")")/.given_src"
+  PGM="$(dirname "$Y")/$(awk '$1=="image:"{print $2}' "$Y")"
+  if [ ! -f "$CSV" ] || [ ! -f "$R/maps/q1_grid.npz" ] || [ "$Y" -nt "$CSV" ] || [ "$PGM" -nt "$CSV" ] \
+     || [ "$R/given_map.py" -nt "$CSV" ] || [ "$(cat "$SRC" 2>/dev/null)" != "$Y" ]; then
+    echo "[2/4] 지도에서 글로벌 패스 만드는 중..."
+    run "python3 $R/given_map.py $Y" || { echo "[X] 글로벌 패스를 못 만듦 (위 메시지 확인)"; exit 1; }
+    echo "$Y" > "$SRC"
+  else
+    echo "[2/4] 글로벌 패스: 이미 만든 것 사용 ($CSV)"
+  fi
+  [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
+  trap 'map_cleanup; exit 0' EXIT
+  trap 'exit 0' INT TERM HUP
+  # 3) bringup + 위치추정 (뒤에서, 주행 중 Ctrl+C 가 안 닿게 별도 세션)
+  build_args given "$@"
+  MAP_BRINGUP=$b
+  echo "[3/4] bringup + 위치추정 켜는 중. 로그: tail -f $LOG"
+  if [ "$ROBOT" = LIMO1 ]; then
+    sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+  else
+    setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+  fi
+  echo -n "      차가 어디 있는지 지도에서 찾는 중 (차를 움직이지 마세요)"
+  ok=""
+  for i in $(seq 120); do
+    grep -q '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음' "$LOG" 2>/dev/null && { ok=1; break; }
+    grep -qE 'process has died.*(limo_base|ydlidar|localizer)' "$LOG" 2>/dev/null && break
+    echo -n "."; sleep 1
+  done
+  echo
+  if [ -z "$ok" ]; then
+    echo "[X] 위치추정이 시작되지 않음. 로그 마지막 부분:"; tail -15 "$LOG"
+    echo "    → 라이다(/scan)·odom 이 나오는지 ./team6.sh check"; exit 1
+  fi
+  loc_last '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음'
+  grep '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대' "$LOG" | tail -1 | sed 's/.*\[loc\]/  [위치]/'
+  # 4) 조향 보정 (이 리모 처음일 때만 물어봄)
+  ensure_calib
+  # 5) 주행 (Enter). 멈추면 손으로 고쳐 놓고 Enter
+  while true; do
+    echo
+    echo "[4/4 주행] 차를 트랙에 두고 손을 떼고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
+    read -r -p "       Enter = 출발 / q = 끝내기 : " a
+    [ "$a" = q ] && exit 0
+    pgrep_ 'localizer.py' || { echo "[X] 위치추정이 꺼져 있어요. 로그: tail -30 $LOG → q 로 끄고 start 다시"; exit 1; }
+    echo "[*] 위치 확인..."
+    if ! loc_check; then
+      echo "       → 차를 직선 구간 트랙 가운데에 진행 방향으로 두면 더 확실해요"
+      read -r -p "       Enter = 그래도 출발 / q = 다시 놓고 처음부터 : " a
+      [ "$a" = q ] && continue
+    fi
+    trap 'true' INT          # 주행 중 Ctrl+C 는 주행만 멈추고 여기로 (위치추정은 유지)
+    build_args drive "${DRIVE_ARGS[@]}"
+    echo "[*] 주행 시작 (멈추기: Ctrl+C, 또는 다른 터미널에서 stop)"
+    run "ros2 launch $R/$LAUNCH_REL $ARGS"
+    trap 'exit 0' INT TERM HUP
+    echo
+    read -r -p "주행 멈춤. 손으로 차를 고쳐 놓고 Enter = 다시 / 새 속도 숫자(예: 0.6) / q = 끝내기 : " a
+    case "$a" in
+      q) exit 0 ;;
+      "") ;;
+      *[!0-9.]*) echo "[!] 숫자만 넣어요. 같은 설정으로 다시 갑니다." ;;
+      *) kept=(); for x in "${DRIVE_ARGS[@]}"; do case "$x" in v_max:=*) ;; *) kept+=("$x") ;; esac; done
+         DRIVE_ARGS=("${kept[@]}" "v_max:=$a"); echo "[*] v_max:=$a 로 바꿈" ;;
+    esac
+  done
+}
+
 # ---------------- ③ stop: 차만 멈추기 ----------------
 do_stop() {
   if pgrep_ 'raceline_pursuit_real|mode:=drive'; then
@@ -372,13 +480,15 @@ do_stop() {
 cmd=$1; shift
 case "$cmd" in
   start)
+    do_given "$@" ;;
+  mapstart)
     AUTO_DRIVE=true do_map "$@" ;;
   map)
     do_map "$@" ;;
   drive)
     prepare
     [ -f "$R/q1_raceline_real.csv" ] || { echo "[X] q1_raceline_real.csv 없음 → 먼저 ./team6.sh map"; exit 1; }
-    pgrep_ 'slam_toolbox' || { echo "[X] SLAM 이 꺼져 있음 → 터미널 1의 ./team6.sh map 이 켜져 있어야 해요 (비상시: 출발 자리에서 ./team6.sh race)"; exit 1; }
+    pgrep_ 'slam_toolbox|localizer.py' || { echo "[X] SLAM/위치추정이 꺼져 있음 → 터미널 1의 start 또는 map 이 켜져 있어야 해요 (비상시: 출발 자리에서 ./team6.sh race)"; exit 1; }
     pgrep_ 'raceline_pursuit_real' && { echo "[X] 이미 주행 중 → 먼저 ./team6.sh stop"; exit 1; }
     echo "[*] 차를 트랙에 두고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
     read -r -p "    Enter = 출발 / q = 취소 : " a
@@ -410,7 +520,7 @@ case "$cmd" in
   calib)   # 조향 보정값 측정 (SLAM 이 켜져 있어야 정확: map 또는 start 의 매핑 끝난 상태에서, 다른 터미널)
     prepare
     pgrep_ 'raceline_pursuit_real' && { echo "[X] 주행 중 → 먼저 stop"; exit 1; }
-    pgrep_ 'slam_toolbox' || echo "[!] SLAM 이 꺼져 있음 → 바퀴 odom 으로 재서 덜 정확 (map 을 켜 두고 하는 걸 추천)"
+    pgrep_ 'slam_toolbox|localizer.py' || echo "[!] SLAM/위치추정이 꺼져 있음 → 바퀴 odom 으로 재서 덜 정확 (map 을 켜 두고 하는 걸 추천)"
     pgrep_ 'teleop_twist_keyboard' && { echo "[X] 키보드 조종(teleop)이 켜져 있음 → 끄고 다시"; exit 1; }
     cargs=""; for x in "$@"; do cargs="$cargs $(printf '%q' "$x")"; done
     run "python3 $R/calib_steer.py --output $OUTPUT --save $CALF$cargs" ;;
@@ -437,5 +547,5 @@ case "$cmd" in
        echo '--- 모드'; timeout 3 ros2 topic echo /limo_status --once 2>/dev/null | grep -E 'control_mode|battery' || echo '  /limo_status 없음 (bringup 안 켜짐)';
        echo '--- 파일'; ls -l $R/q1_raceline_real.csv $R/maps 2>&1" ;;
   *)
-    sed -n '2,15p' "$0"; exit 1 ;;
+    sed -n '2,20p' "$0"; exit 1 ;;
 esac

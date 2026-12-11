@@ -402,6 +402,22 @@ class LapRecorder(Node):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         np.savez_compressed(path, occ=grid.occ, free=grid.free, res=grid.res, ox=grid.ox, oy=grid.oy)
         self.get_logger().info(f'벽 지도 저장: {path}')
+        # [12/09] 연습용 지도 (조교님 지도와 같은 pgm + yaml 형식) → given_map/ 이 비어 있으면 start 가 이걸 씀
+        try:
+            img = np.full(grid.occ.shape, 205, np.uint8)
+            img[grid.free] = 254
+            img[grid.occ] = 0
+            img = img[::-1]
+            base = os.path.join(os.path.dirname(MAP_BASE), 'practice_map')
+            h, w = img.shape
+            with open(base + '.pgm', 'wb') as f:
+                f.write(f'P5\n{w} {h}\n255\n'.encode() + img.tobytes())
+            with open(base + '.yaml', 'w') as f:
+                f.write(f'image: practice_map.pgm\nmode: trinary\nresolution: {grid.res}\n'
+                        f'origin: [{grid.ox}, {grid.oy}, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n')
+            self.get_logger().info(f'연습 지도 저장: {base}.pgm / .yaml (조교님 지도가 없을 때 start 가 씀)')
+        except Exception as e:      # noqa: BLE001
+            self.get_logger().warn(f'연습 지도 저장 실패: {e}')
 
     def _save_map(self):
         """로컬라이제이션(Q2)용으로 slam_toolbox 포즈그래프(.posegraph/.data)를 저장한다."""

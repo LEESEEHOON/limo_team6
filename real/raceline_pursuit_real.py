@@ -189,6 +189,8 @@ class RacelinePursuit(Node):
         self.rejoin_extra = p('rejoin_extra', 0.8).value        # 그 점에서 경로를 따라 더 앞으로
         self.recovery_time = p('recovery_time', 3.0).value      # 막혔을 때 후진 시간 [s] (12/07: 1.5 → 3.0, 약 36 cm. 좁은 U턴에서 앞뒤 반복이 줄어듦)
         self.reverse_speed = p('reverse_speed', 0.12).value     # 후진 속도 [m/s]
+        self.escape_speed = p('escape_speed', 0.12).value       # [12/09] 앞뒤 모두 막혔을 때 전진 탈출 속도 [m/s]
+        self.n_escape = 0
         # 기타
         self.laps = p('laps', 1).value                     # 0이면 무한 반복
         self.lap_done, self.lap_mark = 0, None             # laps:=0 일 때 바퀴마다 랩타임 출력용
@@ -600,9 +602,11 @@ class RacelinePursuit(Node):
         # 후진 복구 중이면 그대로 후진
         if self.recovery_until is not None:
             if self.get_clock().now() < self.recovery_until:
-                if self._reverse_clear(self.recovery_steer, 0.08):     # 바로 뒤 8 cm 만 계속 확인
-                    self._send(-self.reverse_speed, self.recovery_steer)
-                else:                                   # 뒤도 막힘 → 후진 중단
+                fwd = getattr(self, 'recovery_v', -1.0) > 0
+                if (self._forward_free(self.recovery_steer)[0] >= 0.05 if fwd
+                        else self._reverse_clear(self.recovery_steer, 0.08)):   # 가는 쪽 바로 앞 5~8 cm 만 계속 확인
+                    self._send(self.recovery_v if fwd else -self.reverse_speed, self.recovery_steer)
+                else:                                   # 막힘 → 복구 중단
                     self.recovery_until = None
                     self._send(0.0, 0.0)
                 return
@@ -652,9 +656,21 @@ class RacelinePursuit(Node):
             self.blocked_since = None
             self.n_reverse += 1
             self.recovery_steer = self._choose_reverse_steer(x, y, yaw)
+            self.recovery_v = -self.reverse_speed
             if self.recovery_steer is None:
-                self.get_logger().warn('앞뒤 모두 막힘 → 정지 대기', throttle_duration_sec=1.0)
-                self._send(0.0, 0.0)
+                # [12/09] 앞뒤 모두 막힘: 예전엔 정지 대기만 → 좁은 U턴 한가운데서 영원히 멈춤 (12/07 실차, 12/09 가짜 차 재현).
+                #   지금보다 벽에 더 가까워지지 않는 범위에서 가장 멀리 갈 수 있는 조향으로 조금 전진 → 후진과 번갈아 여러 번 꺾어 돎
+                esc = self._forward_escape(x, y, yaw)
+                if esc is None:
+                    self.get_logger().warn('앞뒤 모두 막힘 → 정지 대기', throttle_duration_sec=1.0)
+                    self._send(0.0, 0.0)
+                    return
+                self.recovery_steer, go = esc
+                self.recovery_v = self.escape_speed
+                self.n_escape += 1
+                self.get_logger().warn(f'앞뒤 모두 막힘 → 전진 탈출 {go * 100:.0f} cm (조향 {self.recovery_steer:+.2f})')
+                self.recovery_until = self.get_clock().now() + Duration(seconds=go / self.escape_speed)
+                self._send(self.escape_speed, self.recovery_steer)
                 return
             self.get_logger().warn(f'로컬 경로 없음 → 후진 복구 (조향 {self.recovery_steer:+.2f})')
             self.recovery_until = self.get_clock().now() + Duration(seconds=getattr(self, 'recovery_dur', self.recovery_time))
@@ -1062,13 +1078,39 @@ class RacelinePursuit(Node):
         # [12/06] 실제로 후진할 거리(속도 × 시간)로 검사하고, 안 되면 절반만 후진 (예전: 항상 0.35 m 로 검사 →
         #   뒤 20 cm 안에 벽이 있으면 18 cm 후진도 못 하고 '앞뒤 모두 막힘'으로 멈춤)
         plan = self.reverse_speed * self.recovery_time
-        for dist in (plan, 0.5 * plan):
+        for dist in (plan, 0.5 * plan, min(0.08, plan)):     # [12/09] 8 cm 도 시도 (벽에 바짝 붙은 U턴 안)
             for steer in (want * self.max_steer, want * 0.5 * self.max_steer, 0.0,
                           -want * 0.5 * self.max_steer):
                 if self._reverse_clear(steer, dist + 0.03):
                     self.recovery_dur = dist / max(self.reverse_speed, 1e-3)
                     return steer
         return None
+
+    def _forward_free(self, steer, dist=0.4):
+        """조향 steer 로 앞으로 가면 처음 막히는 곳까지 거리 [m] (지금보다 벽에 더 가까워지지 않는 한 OK), 지금 여유"""
+        obs = self.scan_pts if self.scan_pts is not None else np.empty((0, 2))
+        if not len(obs):
+            return 0.0, 0.0
+        here = float(self._box_clearance(np.zeros(1), np.zeros(1), np.zeros(1), obs))
+        tx, ty, th = self._rollout(steer, steer, 1.0, 0.05, dist)
+        pc = self._box_clearance(tx, ty, th, obs, per_pose=True)
+        ok = pc >= np.minimum(self.margin, max(here - 0.005, 0.0))
+        n = len(ok) if ok.all() else int(np.argmin(ok))
+        return n * 0.05, here
+
+    def _forward_escape(self, x, y, yaw):
+        """앞뒤 모두 막혔을 때 전진할 조향과 거리. 갈 수 있는 거리가 가장 긴 조향 (비슷하면 경로 쪽). 8 cm 도 못 가면 None"""
+        (gx, gy), _ = self._point_ahead(1.0)
+        gyb = math.sin(-yaw) * (gx - x) + math.cos(-yaw) * (gy - y)
+        best = None
+        for steer in np.linspace(-self.max_steer, self.max_steer, 9):
+            free, _ = self._forward_free(float(steer))
+            val = free + 0.03 * (1.0 if steer * gyb > 0 else 0.0)      # 경로 쪽으로 꺾는 걸 조금 선호
+            if best is None or val > best[0]:
+                best = (val, float(steer), free)
+        if best is None or best[2] < 0.08:
+            return None
+        return best[1], min(best[2] - 0.03, 0.25)
 
     # ------------------------------------------------------------------ 유틸
     def _publish_local(self, path):
@@ -1123,7 +1165,7 @@ class RacelinePursuit(Node):
                                    f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms), '
                                    f'TTC 감속 {self.ttc_count}회, 움직이는 장애물 감지 {self.n_moving_log}회')
             self.get_logger().info(f'늦은 브레이크 {self.n_late / self.rate:.1f} s, 급회피 {self.n_steer / self.rate:.1f} s, '
-                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, SLAM 튐 무시 {self.n_jump}회')
+                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, 전진 탈출 {self.n_escape}회, SLAM 튐 무시 {self.n_jump}회')
 
 
 def main():
