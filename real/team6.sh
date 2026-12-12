@@ -439,9 +439,13 @@ do_given() {
   fi
   echo -n "      위치추정 켜는 중 (start 는 아무 데서나 쳐도 됨. 출발선에 놓고 Enter(준비) 때 다시 찾고 주행 방향도 그때 정함)"
   ok=""
+  shown=""
   for i in $(seq 120); do
     grep -q '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음' "$LOG" 2>/dev/null && { ok=1; break; }
     grep -qE 'process has died.*(limo_base|ydlidar|localizer)' "$LOG" 2>/dev/null && break
+    # 무엇을 기다리는지 (위치추정이 2초마다 알림) → 바뀌면 화면에
+    w=$(grep '\[loc\] 대기:' "$LOG" 2>/dev/null | tail -1 | sed 's/.*\[loc\] 대기: //; s/ ([0-9]* s째.*//')
+    if [ -n "$w" ] && [ "$w" != "$shown" ]; then echo; echo "      ($i s) $w"; shown="$w"; fi
     echo -n "."; sleep 1
   done
   echo

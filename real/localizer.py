@@ -97,6 +97,7 @@ class Localizer(Node):
         self.max_range = p('max_range', 12.0).value          # 긴 직선 끝 코너까지 보이게 (8 m 로 자르면 직선 위치를 못 정함)
         self.last_wide = 0.0
         self.t_sum, self.t_n, self.t_log = 0.0, 0, time.time()
+        self.n_scan, self.wait_why, self.t_boot, self.search_t0 = 0, '', time.time(), None
 
         g = np.load(self.grid_path)
         self.occ, self.free = g['occ'].astype(bool), g['free'].astype(bool)
@@ -175,11 +176,13 @@ class Localizer(Node):
         self.req, self.req_prior = 'near', pr
 
     def on_scan(self, m):
+        self.n_scan += 1
         if self.laser is None:
             try:
                 t = self.buf.lookup_transform(self.base_frame, m.header.frame_id, Time())
                 self.laser = (t.transform.translation.x, t.transform.translation.y, yaw_of(t.transform.rotation))
             except Exception:      # noqa: BLE001
+                self.wait_why = f'{self.base_frame}→{m.header.frame_id} (라이다 위치) TF 없음 → bringup 확인'
                 return
         r = np.asarray(m.ranges, dtype=np.float64)
         a = m.angle_min + m.angle_increment * np.arange(len(r))
@@ -191,7 +194,9 @@ class Localizer(Node):
         pts = np.column_stack([x, y])
         ob = self.odom_base(m.header.stamp)
         if ob is None:
+            self.wait_why = f'{self.odom_frame}→{self.base_frame} (바퀴 odom) TF 없음 → bringup·EKF 확인 (/odom 나오나?)'
             return
+        self.wait_why = ''
         self.scan = (pts, ob)
         if self.busy:
             return
@@ -199,6 +204,7 @@ class Localizer(Node):
             req, prior = self.req, self.req_prior
             self.req = None
             self.busy = True
+            self.search_t0 = time.time()
             threading.Thread(target=self.relocalize, args=(req, prior, pts, ob), daemon=True).start()
             return
         if self.map_odom is not None:
@@ -406,6 +412,15 @@ class Localizer(Node):
         self.tfb.sendTransform(t)
 
     def status(self):
+        # [12/12] 처음 위치를 찾기 전엔 무엇을 기다리는지 알림 (리모에서 '위치추정 켜는 중' 이 오래 걸릴 때 원인 보기)
+        if self.map_odom is None:
+            el = time.time() - self.t_boot
+            if self.busy and self.search_t0:
+                self.get_logger().info(f'[loc] 대기: 지도 전체에서 위치 계산 중 ({time.time() - self.search_t0:.0f} s째, 리모 CPU 가 느리면 오래 걸림)')
+            elif self.n_scan == 0:
+                self.get_logger().warn(f'[loc] 대기: 라이다(/scan) 가 안 들어옴 ({el:.0f} s째) → 라이다가 도는지, bringup 이 켜졌는지')
+            elif self.wait_why:
+                self.get_logger().warn(f'[loc] 대기: {self.wait_why} ({el:.0f} s째)')
         if self.t_n and time.time() - self.t_log > 10.0:
             ms = 1000 * self.t_sum / self.t_n
             self.get_logger().info(f'[loc] 스캔 처리 평균 {ms:.0f} ms ({self.t_n}회, 점수 {self.last_score:.2f})'
