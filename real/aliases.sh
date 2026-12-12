@@ -1,4 +1,4 @@
-# 팀6 LIMO 단축 명령 — 어느 폴더에서든 바로 사용 (LIMO1 은 컨테이너 밖, PRO 는 그냥)
+# 팀6 LIMO2 PRO 단축 명령 — 어느 폴더에서든 바로 사용
 #   새 리모: curl -fsSL is.gd/limoteam6 | bash; bash   (안 되면 https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh)
 T6="$HOME/Documents/team6/limo_team6/real"
 

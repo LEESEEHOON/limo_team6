@@ -1,5 +1,5 @@
 #!/bin/bash
-# 팀6 LIMO 실행 (LIMO1(agilex, 도커) / LIMO2 PRO(wego, 도커 없음) 자동 구분, 어느 폴더에서 쳐도 됨)
+# 팀6 LIMO2 PRO 실행 (어느 폴더에서 쳐도 됨)
 #
 #   start    ★ 시험용 (12/09): 조교님 지도(real/given_map/*.pgm·yaml)로 매핑 없이
 #              → 글로벌 패스 자동 생성 → bringup + 위치추정(localizer.py) → 차가 놓인 자리·방향을 지도에서 찾음
@@ -30,39 +30,7 @@ IMG6=team6_limo:latest      # [12/12 대회 규칙] 우리 도커 이미지 (doc
 C6=team6_run                # start 때 띄우는 컨테이너
 if docker info >/dev/null 2>&1; then DK=docker; else DK="sudo docker"; fi
 
-if [ "$(whoami)" = "agilex" ]; then
-  # ---------------- LIMO1: 도커 컨테이너 안에서 실행 ----------------
-  ROBOT=LIMO1
-  C=limo_humble_team6
-  IMG=yspark98/limo1_humble:latest
-  R=/home/agilex/Documents/team6/limo_team6/real
-  OUTPUT=both     # /cmd_vel 과 /limo/ack_cmd 둘 다 (리모마다 듣는 토픽이 달라서)
-  ENV="source /opt/ros/humble/setup.bash; source /home/agilex/Documents/limo_basic_ws/install/setup.bash; $DOMAIN"
-  PKGS="libgeographic19 ros-humble-geographic-msgs ros-humble-slam-toolbox ros-humble-ackermann-msgs ros-humble-teleop-twist-keyboard"
-  run()    { sudo docker exec -it "$C" bash -c "$ENV $1"; }      # 화면에 보이게
-  q()      { sudo docker exec "$C" bash -c "$ENV $1"; }          # 조용히
-  pgrep_() { sudo docker exec "$C" pgrep -f "$1" >/dev/null; }
-  pkill_() { sudo docker exec "$C" pkill -INT -f "$1"; }
-  pkillT_(){ sudo docker exec "$C" pkill -TERM -f "$1"; }
-  prepare() {
-    if ! sudo docker ps -a --format '{{.Names}}' | grep -qx "$C"; then
-      echo "[*] 컨테이너 $C 가 없어서 만듦"
-      for d in /dev/ttyTHS1 /dev/ttyUSB0; do [ -e "$d" ] || { echo "[X] $d 없음"; exit 1; }; done
-      sudo docker run -dit --name "$C" --network host --privileged \
-        --device=/dev/ttyTHS1:/dev/ttyTHS1 --device=/dev/ttyUSB0:/dev/ttyUSB0 \
-        -v /dev/bus/usb:/dev/bus/usb -v /home/agilex/Documents:/home/agilex/Documents \
-        "$IMG" bash >/dev/null || exit 1
-    fi
-    sudo docker start "$C" >/dev/null || exit 1
-    # EKF용 두 개는 이미지에 빠져 있음 → 없으면 odom TF 가 안 나와서 SLAM 이 안 됨
-    missing=$(q "for p in $PKGS; do dpkg -s \$p >/dev/null 2>&1 || echo \$p; done")
-    if [ -n "$missing" ]; then
-      echo "[*] 설치: $missing"
-      q "apt update && apt install -y $missing" || { echo "[X] 설치 실패 (와이파이 확인)"; exit 1; }
-    fi
-  }
-else
-  # ---------------- LIMO2 PRO: 본체에서 바로 실행 ----------------
+# ---------------- LIMO2 PRO: 본체에서 바로 실행 ----------------
   ROBOT=PRO
   R=$HERE
   OUTPUT=both     # /cmd_vel 과 /limo/ack_cmd 둘 다 (12/04 PRO 는 /cmd_vel 만 들었음)
@@ -110,13 +78,12 @@ else
       echo "[*] 본체 bringup 켬 (로그: /tmp/team6_bringup.log), 8초 기다림"; sleep 8
     }
   fi
-fi
 
 [ -f "$R/$LAUNCH_REL" ] || { echo "[X] $R/$LAUNCH_REL 없음 → git clone / git pull 먼저"; exit 1; }
 
 # ---------------- 리모별 조향 보정값 (calib 결과를 저장해 두고 자동 적용) ----------------
 # 리모마다 조향이 덜 꺾이는 정도가 달라서(12/07 팀 PRO 0.41, 다른 팀 PRO 0.725) 리모 고유 번호(/etc/machine-id)로 구분해 저장.
-# 파일은 저장소 밖(~/Documents/team6)이라 git pull 에 안 지워짐. LIMO1 은 같은 경로가 컨테이너에도 보임.
+# 파일은 저장소 밖(~/Documents/team6)이라 git pull 에 안 지워짐.
 RID=$(cut -c1-12 /etc/machine-id 2>/dev/null || hostname)
 CALF="$(dirname "$(dirname "$R")")/steer_calib_$RID.txt"
 calib_extra() {   # 저장값이 있으면 "-p steer_scale:=.. -p steer_trim:=.." (없으면 빈 문자열 → 코드 기본값 0.41)
@@ -154,9 +121,6 @@ build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   # 리모 화면 RViz 는 기본으로 끔 (12/07: 리모 계산 여유. 지도는 노트북 laptop_rviz.sh 로). 켜려면 start rviz:=true
   if printf '%s\n' "$@" | grep -qx 'rviz:=true'; then
     if [ "$mode" = drive ]; then
-      kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done; set -- "${kept[@]}"
-    elif [ "$ROBOT" = LIMO1 ]; then
-      echo "[!] LIMO1 은 컨테이너에 화면이 연결돼 있지 않아 RViz 를 못 띄움 → rviz 빼고 진행 (결과는 q1_raceline_real.png 로 확인)"
       kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done; set -- "${kept[@]}"
     else
       find_display
@@ -237,7 +201,6 @@ do_map() {
     [ "$a" = q ] && exit 0
   fi
   LOG=/tmp/team6_map.log
-  [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
   T0=$(date +%s)
   trap 'map_cleanup; exit 0' EXIT
   trap 'exit 0' INT TERM HUP
@@ -252,13 +215,9 @@ do_map() {
   fi
   MAP_BRINGUP=$b
   echo "      노트북에서 지도·경로 보기 (노트북 터미널): bash ~/Documents/team6/limo_team6/real/laptop_rviz.sh"
-  if [ "$ROBOT" = LIMO1 ]; then
-    sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
-  else
-    # 별도 세션(setsid): 주행 중 Ctrl+C 가 매핑 쪽 ROS 노드(SLAM 등)까지 가서 같이 꺼지던 문제 (12/07 PRO).
-    # ros2 launch 자체는 Ctrl+C 를 무시하지만 그 안의 노드들은 Ctrl+C 를 직접 받아 종료한다 (진짜 rclpy 노드로 재현 확인)
-    setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
-  fi
+  # 별도 세션(setsid): 주행 중 Ctrl+C 가 매핑 쪽 ROS 노드(SLAM 등)까지 가서 같이 꺼지던 문제 (12/07 PRO).
+  # ros2 launch 자체는 Ctrl+C 를 무시하지만 그 안의 노드들은 Ctrl+C 를 직접 받아 종료한다 (진짜 rclpy 노드로 재현 확인)
+  setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   MAP_PID=$!
 
   # 2) SLAM 이 스캔을 받기 시작할 때까지
@@ -372,11 +331,7 @@ do_map() {
 # → 지금 위치(map 기준)를 시작 자세로 넣고, 저장한 포즈그래프(maps/q1_map)로 slam_toolbox 위치추정 노드를 띄운다.
 switch_to_loc() {
   local base="$R/maps/q1_map" pose ok=""
-  if [ "$ROBOT" = LIMO1 ]; then
-    sudo docker exec "$C" test -f "$base.posegraph" || { echo "[!] 지도 파일($base.posegraph)이 없어 위치추정 전환 안 함 → 매핑 SLAM 그대로 주행"; return 0; }
-  else
-    [ -f "$base.posegraph" ] || { echo "[!] 지도 파일($base.posegraph)이 없어 위치추정 전환 안 함 → 매핑 SLAM 그대로 주행"; return 0; }
-  fi
+  [ -f "$base.posegraph" ] || { echo "[!] 지도 파일($base.posegraph)이 없어 위치추정 전환 안 함 → 매핑 SLAM 그대로 주행"; return 0; }
   pose=$(q "timeout 6 ros2 run tf2_ros tf2_echo map base_link 2>/dev/null" | awk '
     /Translation/ { gsub(/[\[\],]/, " "); tx = $3; ty = $4 }
     /RPY \(radian\)/ { gsub(/[\[\],]/, " "); if (tx != "") { print tx "," ty "," $8; exit } }')
@@ -384,11 +339,7 @@ switch_to_loc() {
   echo "[*] 위치추정 모드로 전환: 매핑 SLAM 끄고 지도 고정 (시작 자세 $pose)"
   pkill_ 'async_slam_toolbox_node'; sleep 2
   local cmd="ros2 run slam_toolbox localization_slam_toolbox_node --ros-args --params-file $R/mapper_params_localization.yaml -p scan_topic:=/scan_fixed -p map_file_name:=$base -p map_start_pose:=[$pose] -p use_sim_time:=false"
-  if [ "$ROBOT" = LIMO1 ]; then
-    sudo docker exec "$C" bash -c "$ENV $cmd" > /tmp/team6_loc.log 2>&1 &
-  else
-    bash -c "$ENV $cmd" > /tmp/team6_loc.log 2>&1 &
-  fi
+  bash -c "$ENV $cmd" > /tmp/team6_loc.log 2>&1 &
   echo -n "[*] 위치추정 준비 기다리는 중"
   for i in $(seq 15); do
     sleep 2; echo -n "."
@@ -460,7 +411,6 @@ do_given() {
   else
     echo "[2/4] 글로벌 패스: 이미 만든 것 사용 ($CSV)"
   fi
-  [ "$ROBOT" = LIMO1 ] && { sudo -v || exit 1; ( while true; do sudo -n true; sleep 50; done ) 2>/dev/null & SUDO_PID=$!; }
   trap 'map_cleanup; exit 0' EXIT
   trap 'exit 0' INT TERM HUP
   # 3) bringup + 위치추정 (뒤에서, 주행 중 Ctrl+C 가 안 닿게 별도 세션)
@@ -481,8 +431,6 @@ do_given() {
       (cd "$R" && setsid bash -c "$HOSTENV rviz2 -d $R/mapping.rviz" > /tmp/team6_rviz.log 2>&1 &)
       echo "[*] 리모 화면에 RViz (끄면 부담 0, 주행엔 영향 없게 따로 돎)"
     fi
-  elif [ "$ROBOT" = LIMO1 ]; then
-    sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
     setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   fi
@@ -570,7 +518,6 @@ case "$cmd" in
       sleep 3
       if pgrep_ "$PKILL_PAT"; then
         echo "[!] 아직 남은 게 있음 → 한 번 더 ./team6.sh stop all"
-        [ "$ROBOT" = LIMO1 ] && echo "    그래도 남으면 sudo docker restart $C"
       else
         echo "[OK] 다 꺼짐"
       fi
@@ -606,11 +553,11 @@ case "$cmd" in
   clean)   # [대회 규칙] 경기 끝나고 5분 안에 도커와 코드 삭제
     T6DIR="$(dirname "$(dirname "$R")")"
     case "$T6DIR" in */Documents/team6) ;; *) echo "[X] 지울 폴더가 이상함: $T6DIR (안 지움)"; exit 1 ;; esac
-    echo "[!] 지울 것: 실행 중인 우리 노드·bringup, 도커 컨테이너($C6, limo_humble_team6)·이미지($IMG6), 폴더 $T6DIR, ~/.bashrc 의 alias 줄"
+    echo "[!] 지울 것: 실행 중인 우리 노드·bringup, 도커 컨테이너($C6)·이미지($IMG6), 폴더 $T6DIR, ~/.bashrc 의 alias 줄"
     read -r -p "    정말 지울까요? y = 지우기 / 그 외 = 취소 : " a
     [ "$a" = y ] || { echo "취소"; exit 0; }
     pkill -INT -f "$PKILL_PAT" 2>/dev/null; sleep 3; pkill -TERM -f "$PKILL_PAT" 2>/dev/null
-    $DK rm -f "$C6" limo_humble_team6 >/dev/null 2>&1
+    $DK rm -f "$C6" >/dev/null 2>&1
     $DK rmi -f "$IMG6" >/dev/null 2>&1 && echo "[OK] 도커 이미지 $IMG6 삭제" || echo "[*] 도커 이미지 $IMG6 없음"
     sed -i '/limo_team6\/real\/aliases.sh/d' "$HOME/.bashrc" 2>/dev/null
     rm -f /tmp/team6_*.log
@@ -632,7 +579,7 @@ case "$cmd" in
   check)
     prepare
     q "echo '--- 노드'; ros2 node list;
-       echo '--- EKF'; ros2 node list | grep -i ekf || echo '  EKF 없음! (LIMO1: ./team6.sh map 이 패키지 설치함)';
+       echo '--- EKF'; ros2 node list | grep -i ekf || echo '  EKF 없음! (bringup 확인)';
        echo '--- odom TF'; timeout 5 ros2 run tf2_ros tf2_echo odom base_link 2>&1 | grep -m1 Translation || echo '  odom→base_link 없음';
        echo '--- map TF'; timeout 5 ros2 run tf2_ros tf2_echo map odom 2>&1 | grep -m1 Translation || echo '  map 없음 (SLAM 안 켜졌거나 스캔을 못 받음)';
        echo '--- 스캔'; timeout 4 ros2 topic hz /scan_fixed 2>&1 | grep -m1 'average rate' || echo '  /scan_fixed 없음';

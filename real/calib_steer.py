@@ -31,7 +31,7 @@ from tf2_ros import Buffer, TransformListener
 
 try:
     from ackermann_msgs.msg import AckermannDrive
-except ImportError:        # LIMO1 컨테이너에 없을 수 있음 → twist 만
+except ImportError:        # ackermann_msgs 가 없으면 → twist 만
     AckermannDrive = None
 
 

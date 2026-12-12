@@ -1,6 +1,6 @@
 #!/bin/bash
 # 새 리모 준비 (코드 받기/최신화 + alias 설정). 여러 번 실행해도 안전 — 지워졌으면 다시 실행하면 됨.
-# 리모에서 (LIMO1 은 컨테이너 밖) 한 줄 (끝의 '; bash' = 새 셸을 열어 alias 를 바로 씀):
+# 리모(LIMO2 PRO)에서 한 줄 (끝의 '; bash' = 새 셸을 열어 alias 를 바로 씀):
 #   curl -fsSL is.gd/limoteam6 | bash; bash
 #   (단축 주소가 안 되면) curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash; bash
 

@@ -18,7 +18,7 @@
   extra:=""         주행 코드에 더 넘길 값, 예: extra:="-p v_avoid:=0.6 -p steer_fast:=false"
   slam_delay:=8.0   bringup 뒤 SLAM 을 켜기까지 기다리는 시간 [s] (EKF/odom TF 가 뜰 시간)
   relay:=true       output 이 twist 가 아니면 키보드 teleop(/cmd_vel) → /limo/ack_cmd 변환을 같이 켬
-  rviz:=false       true 면 RViz(real/mapping.rviz)도 켬. 리모에 화면이 있어야 함 (LIMO1 컨테이너는 안 됨)
+  rviz:=false       true 면 RViz(real/mapping.rviz)도 켬. 리모에 화면이 있어야 함
 
 같이 켜지는 보조 프로그램 (map/race/loc): scan_fix.py (라이다 점 개수 고정 → /scan_fixed, SLAM 이 이걸 봄),
   cmd_vel_to_ack.py (PRO 만)
@@ -60,7 +60,7 @@ def _setup(context):
     if mode != 'drive':
         # 라이다 점 개수 고정 (/scan → /scan_fixed). 없으면 248/249 개수 차이로 SLAM 이 스캔을 버려서 지도가 안 생김
         acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'scan_fix.py')], output='screen'))
-        # 키보드 teleop(/cmd_vel) → /limo/ack_cmd. PRO(ackermann) 에서만. LIMO1 은 /cmd_vel 을 바로 들음
+        # 키보드 teleop(/cmd_vel) → /limo/ack_cmd (PRO 중 ack_cmd 만 듣는 리모용)
         if g('output') != 'twist' and g('relay').lower() == 'true':
             acts.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(REAL, 'cmd_vel_to_ack.py')], output='screen'))
 
