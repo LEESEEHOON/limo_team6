@@ -57,6 +57,7 @@ import time
 
 import numpy as np
 import signal
+import sys
 import threading
 import rclpy
 from rclpy.signals import SignalHandlerOptions
@@ -247,6 +248,17 @@ class RacelinePursuit(Node):
         self.n_wait = 0               # 로그: 후진 대신 기다린 횟수
         self.n_reverse = 0            # 로그: 후진 횟수
 
+        # [12/12 대회 규정] 조교 '출발' 과 동시에 키보드로 출발: 준비(위치·라이다 OK) 뒤 정지 명령만 내며 기다리다가
+        #   Enter(이 프로그램을 터미널에서 직접 켰을 때) 또는 /team6/go 신호가 오면 다음 제어 주기(최대 50 ms)에 바로 출발
+        self.wait_go = p('wait_go', False).value
+        self.go = not self.wait_go
+        self.go_t = None
+        self.ready_said = False
+        self.ms_log_t = time.time()
+        if self.wait_go:
+            from std_msgs.msg import Empty
+            self.create_subscription(Empty, '/team6/go', lambda _m: self._go('신호 /team6/go'), 10)
+            threading.Thread(target=self._wait_enter, daemon=True).start()
         self.create_timer(1.0 / self.rate, self._control)
         self.create_timer(1.0, self._publish_plan)
         self.get_logger().info(
@@ -557,6 +569,17 @@ class RacelinePursuit(Node):
         return (mo[0] + c * ob[0] - s * ob[1], mo[1] + s * ob[0] + c * ob[1],
                 math.atan2(math.sin(mo[2] + ob[2]), math.cos(mo[2] + ob[2])))
 
+    def _wait_enter(self):
+        line = sys.stdin.readline()          # 끝(EOF)이면 '' → 출발 안 함 (launch 로 켜져 입력이 없을 때 저절로 출발하지 않게)
+        if line != '':
+            self._go('Enter')
+
+    def _go(self, why):
+        if not self.go:
+            self.go_t = time.perf_counter()
+            self.go_why = why
+            self.go = True
+
     # ------------------------------------------------------------------ 제어
     def _control(self):
         if self.finished:
@@ -576,10 +599,22 @@ class RacelinePursuit(Node):
             self.get_logger().warn(f'{self.scan_topic} 라이다 수신 없음 → 정지 대기', throttle_duration_sec=2.0)
             self._stop()
             return
+        if not self.go:                     # 출발 대기: 정지 명령만 (부정출발 방지)
+            self._stop()
+            if not self.ready_said:
+                self.ready_said = True
+                print('\n[출발 대기] 준비 완료 (위치·라이다 OK). 조교님 "출발" 에 맞춰 Enter  (멈추기/취소: Ctrl+C)', flush=True)
+            return
         self.progress += self._update_index(x, y)
         if self.start_time is None:
             self.start_time = self.get_clock().now()
-            self.get_logger().info(f'출발! 시작 인덱스 {self.idx}')
+            dt = f' ({self.go_why} 후 {(time.perf_counter() - self.go_t) * 1000:.0f} ms)' if self.go_t else ''
+            self.get_logger().info(f'출발! 시작 인덱스 {self.idx}{dt}')
+        if time.time() - self.ms_log_t > 30.0 and self.loop_ms:     # RViz 등으로 리모가 느려지는지 볼 수 있게
+            ms = np.array(self.loop_ms[-600:])
+            self.get_logger().info(f'제어 계산 최근 평균 {ms.mean():.1f} ms / 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms'
+                                   + (', 느림!' if ms.mean() > 0.5 * 1000.0 / self.rate else ', 여유 있음') + ')')
+            self.ms_log_t = time.time()
 
         if self.laps == 0 and self.total_len > 0:      # 계속 돌 때: 한 바퀴 지날 때마다 랩타임만 출력
             n_lap = int(self.progress // self.total_len)

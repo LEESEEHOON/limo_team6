@@ -418,6 +418,16 @@ loc_check() {
   echo "  [!] 위치추정이 20초 동안 답이 없음 (로그: tail -30 $LOG)"; return 1
 }
 
+pursuit_cmd() {   # DRIVE_ARGS(v_max:= laps:= extra:=) → 주행 코드 직접 실행 명령 (출발 대기 wait_go)
+  local v=1.0 l=0 ex="" a
+  for a in "${DRIVE_ARGS[@]}"; do
+    case "$a" in v_max:=*) v=${a#v_max:=} ;; laps:=*) l=${a#laps:=} ;; extra:=*) ex=${a#extra:=} ;; esac
+  done
+  case "$v" in *.*) ;; *) v="$v.0" ;; esac
+  printf '%s' "$ex" | grep -q steer_scale || ex="$ex $(calib_extra)"
+  echo "cd $R && python3 -u $R/raceline_pursuit_real.py --ros-args -p output:=$OUTPUT -p v_max:=$v -p laps:=$l -p wait_go:=true $ex"
+}
+
 do_given() {
   prepare
   if pgrep_ 'slam_toolbox|localizer.py'; then
@@ -451,12 +461,23 @@ do_given() {
   trap 'map_cleanup; exit 0' EXIT
   trap 'exit 0' INT TERM HUP
   # 3) bringup + 위치추정 (뒤에서, 주행 중 Ctrl+C 가 안 닿게 별도 세션)
-  build_args given "$@"
+  want_rviz=""; printf '%s\n' "$@" | grep -qx 'rviz:=true' && want_rviz=1
+  if [ -n "$DOCKER" ]; then
+    kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done
+    build_args given "${kept[@]}"
+  else
+    build_args given "$@"
+  fi
   MAP_BRINGUP=$b
   echo "[3/4] bringup + 위치추정 켜는 중. 로그: tail -f $LOG"
   if [ -n "$DOCKER" ]; then
     host_bringup
     setsid $DK exec "$C6" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+    if [ -n "$want_rviz" ]; then    # RViz 는 본체에서 (리모 화면). 2D Pose Estimate 로 위치를 찍어 줄 수 있음
+      find_display
+      (cd "$R" && setsid bash -c "$HOSTENV rviz2 -d $R/mapping.rviz" > /tmp/team6_rviz.log 2>&1 &)
+      echo "[*] 리모 화면에 RViz (끄면 부담 0, 주행엔 영향 없게 따로 돎)"
+    fi
   elif [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
@@ -482,7 +503,7 @@ do_given() {
   while true; do
     echo
     echo "[4/4 주행] 차를 트랙에 두고 손을 떼고 주변을 비우세요. PRO 는 control_mode 1, 리모컨 담당 대기."
-    read -r -p "       Enter = 출발 / q = 끝내기 : " a
+    read -r -p "       Enter = 준비 (위치 확인 → 출발 대기) / q = 끝내기 : " a
     [ "$a" = q ] && exit 0
     pgrep_ 'localizer.py' || { echo "[X] 위치추정이 꺼져 있어요. 로그: tail -30 $LOG → q 로 끄고 start 다시"; exit 1; }
     echo "[*] 위치 확인..."
@@ -492,9 +513,9 @@ do_given() {
       [ "$a" = q ] && continue
     fi
     trap 'true' INT          # 주행 중 Ctrl+C 는 주행만 멈추고 여기로 (위치추정은 유지)
-    build_args drive "${DRIVE_ARGS[@]}"
-    echo "[*] 주행 시작 (멈추기: Ctrl+C, 또는 다른 터미널에서 stop)"
-    run "ros2 launch $R/$LAUNCH_REL $ARGS"
+    echo "[*] 주행 코드 켜는 중 → '[출발 대기] 준비 완료' 가 나오면 조교님 '출발' 에 맞춰 Enter (멈추기: Ctrl+C)"
+    # [12/12 대회 규정] launch 를 거치지 않고 직접 켬: 키보드 Enter 가 주행 코드에 바로 들어가서 즉시 출발
+    run "$(pursuit_cmd)"
     trap 'exit 0' INT TERM HUP
     echo
     read -r -p "주행 멈춤. 손으로 차를 고쳐 놓고 Enter = 다시 / 새 속도 숫자(예: 0.6) / q = 끝내기 : " a

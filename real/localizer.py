@@ -140,6 +140,7 @@ class Localizer(Node):
         self.create_timer(0.05, self.publish_tf)
         self.create_timer(2.0, self.status)
         self.publish_map()
+        self.create_timer(5.0, self.publish_map)   # RViz 를 나중에 켜도 지도가 보이게 (지도가 작아 부담 없음)
 
     # ------------------------------------------------------------------ 입력
     def on_reloc(self, _msg):
