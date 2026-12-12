@@ -67,6 +67,14 @@ if docker info >/dev/null 2>&1; then DK=docker; else DK="sudo docker"; fi
       command -v ros2 >/dev/null || [ -f /opt/ros/humble/setup.bash ] || { echo "[X] 본체에 ROS 2 가 없음 (bringup 용)"; exit 1; }
       bash -c "$HOSTENV ros2 pkg list" | grep -qx wego || echo "[!] 본체에 wego 패키지가 안 보임 → bringup 확인"
       echo "[도커] 우리 프로그램은 도커($IMG6) 안에서, bringup 만 본체에서 (도커 안 쓰려면 T6_NODOCKER=1)"
+      if [ "$DK" != docker ]; then
+        # [12/12] 이 리모는 도커에 sudo 가 필요 → 비밀번호를 지금 한 번 묻고, 끝날 때까지 안 풀리게 유지
+        #   (예전: 뒤에서 켜는 위치추정이 비밀번호를 물을 화면이 없어 'sudo: a password is required' 로 안 켜짐)
+        echo "[도커] 도커에 관리자 권한이 필요해요 → 리모 비밀번호 한 번만 입력"
+        sudo -v || { echo "[X] 비밀번호 실패 → T6_NODOCKER=1 start 로 도커 없이"; exit 1; }
+        ( while true; do sudo -n true 2>/dev/null; sleep 50; done ) & SUDO_PID=$!
+        trap 'kill $SUDO_PID 2>/dev/null' EXIT       # drive/calib 등 (start 는 자기 정리에서 끔)
+      fi
       dk_up
     }
     host_bringup() {   # bringup 은 본체에서 (드라이버·라이다가 본체에 설치돼 있음)
@@ -393,6 +401,7 @@ do_given() {
   DRIVE_ARGS=("$@")
   CSV="$R/q1_raceline_real.csv"
   LOG=/tmp/team6_given.log
+  [ -n "$DOCKER" ] && LOG="$T6DIR/team6_given.log"    # 컨테이너 안에서 쓰고 본체에서 읽음 (같은 폴더가 연결돼 있음)
   # 1) 지도: real/given_map/ 의 yaml (조교님 지도). 없으면 mapstart 로 만든 연습 지도
   Y=$(ls -t "$R"/given_map/*.yaml 2>/dev/null | head -1)
   if [ -z "$Y" ] && [ -f "$R/maps/practice_map.yaml" ]; then
@@ -428,7 +437,9 @@ do_given() {
   echo "[3/4] bringup + 위치추정 켜는 중. 로그: tail -f $LOG"
   if [ -n "$DOCKER" ]; then
     host_bringup
-    setsid $DK exec "$C6" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+    # 컨테이너 안에서 바로 뒤로 실행(-d): 본체 쪽 sudo·터미널과 상관없이 돎, Ctrl+C 도 안 닿음 (예전 setsid 와 같은 효과)
+    : > "$LOG"
+    $DK exec -d "$C6" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS > $LOG 2>&1"
     if [ -n "$want_rviz" ]; then    # RViz 는 본체에서 (리모 화면). 2D Pose Estimate 로 위치를 찍어 줄 수 있음
       find_display
       (cd "$R" && setsid bash -c "$HOSTENV rviz2 -d $R/mapping.rviz" > /tmp/team6_rviz.log 2>&1 &)
