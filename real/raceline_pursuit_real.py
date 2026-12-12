@@ -98,6 +98,8 @@ class RacelinePursuit(Node):
         self.jump_yaw = p('jump_yaw', 0.5).value                # 〃 방향 [rad]
         self.mo_good = None
         self.n_jump = 0
+        self.jump_accept = p('jump_accept', 1.0).value          # [12/12] 바뀐 위치가 이만큼[s] 계속되면 진짜로 보고 받아들임
+        self.jump_since = None
         self.scan_timeout = p('scan_timeout', 0.5).value    # 이 시간 동안 라이다가 안 오면 정지 [s]
         self.wheelbase = p('wheelbase', 0.20).value         # LIMO 축거 200 mm (시뮬은 0.24)
         self.max_steer = p('max_steer', 0.40).value        # 실제 한계 0.42보다 살짝 안쪽
@@ -556,14 +558,27 @@ class RacelinePursuit(Node):
         ob = self._lookup(self.odom_frame, 'base_link')
         if mo is None or ob is None:
             return self._lookup('map', 'base_link')
-        if self.mo_good is not None:
+        # [12/12] 출발 전(대기 중)엔 필터 안 함: 손으로 차를 고쳐 놓으면 map→odom 이 진짜로 바뀐다
+        #   (예전: 대기 중 15 cm·20° 옮기자 '튐'으로 보고 계속 무시 → 엉뚱한 위치로 출발)
+        if self.mo_good is not None and getattr(self, 'go', True):
             dd = math.hypot(mo[0] - self.mo_good[0], mo[1] - self.mo_good[1])
             dy = abs(math.atan2(math.sin(mo[2] - self.mo_good[2]), math.cos(mo[2] - self.mo_good[2])))
             if dd > self.jump_dist or dy > self.jump_yaw:
-                self.n_jump += 1
-                self.get_logger().warn(f'SLAM 위치가 갑자기 {dd:.2f} m / {math.degrees(dy):.0f}° 튐 → 무시하고 odom으로 이어서 주행',
-                                       throttle_duration_sec=2.0)
-                mo = self.mo_good
+                now = time.time()
+                if self.jump_since is None:
+                    self.jump_since = now
+                if now - self.jump_since > self.jump_accept:
+                    # 순간 튐이 아니라 계속 그 위치 → 위치추정을 믿고 받아들임, 경로 위 위치도 새로 찾기
+                    self.get_logger().warn(f'위치가 {dd:.2f} m / {math.degrees(dy):.0f}° 바뀐 채 {self.jump_accept:.0f} s 유지 → 새 위치로')
+                    self.jump_since = None
+                    self.idx = None
+                else:
+                    self.n_jump += 1
+                    self.get_logger().warn(f'SLAM 위치가 갑자기 {dd:.2f} m / {math.degrees(dy):.0f}° 튐 → 무시하고 odom으로 이어서 주행',
+                                           throttle_duration_sec=2.0)
+                    mo = self.mo_good
+            else:
+                self.jump_since = None
         self.mo_good = mo
         c, s = math.cos(mo[2]), math.sin(mo[2])
         return (mo[0] + c * ob[0] - s * ob[1], mo[1] + s * ob[0] + c * ob[1],

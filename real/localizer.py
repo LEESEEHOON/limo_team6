@@ -3,7 +3,8 @@
 
   - 켜지면: 지도 전체에서 지금 라이다와 가장 잘 맞는 자리·방향을 찾음 (전역 위치 찾기)
             → 비슷하게 맞는 곳이 여러 개면 지도 원점(조교님 매핑 출발점)에 가까운 쪽
-            → 그때 차가 보는 방향으로 글로벌 패스(q1_raceline_real.csv) 주행 방향을 맞춤
+  - 첫 '준비'(/team6/ready, start 의 첫 Enter): start 를 아무 데서나 쳤어도 되게 출발 자리에서 다시 전역 찾기
+            → 그때 차가 보는 방향으로 글로벌 패스(q1_raceline_real.csv) 주행 방향을 맞춤 (한 번만)
   - 그 뒤: 바퀴 odom 으로 움직임을 예측하고, 라이다를 지도 벽에 맞춰 바로잡음 → TF map→odom 발행
   - 손으로 차를 고쳐 놓을 때: 위치추정은 계속 켜져 있어 따라감 (60 cm 안은 스스로 바로잡음)
   - 출발 전 확인 (start 가 Enter 때 자동으로 보냄): /team6/check → 지금 위치가 라이다와 맞으면 그대로,
@@ -124,7 +125,7 @@ class Localizer(Node):
         self.busy = False
         self.req = 'global'               # 처음엔 전역 찾기
         self.req_prior = (0.0, 0.0, 0.0)  # 동점이면 이쪽 (지도 원점 = 조교님 매핑 출발점)
-        self.first = True
+        self.oriented = False             # 주행 방향(경로 순서)을 정했나 → 첫 '준비'(/team6/ready) 때 출발선 방향으로
         self.start_pose = None
         self.n_found = 0
         self.lock = threading.Lock()
@@ -136,6 +137,7 @@ class Localizer(Node):
         self.create_subscription(LaserScan, scan_topic, self.on_scan, qos_profile_sensor_data)
         self.create_subscription(Empty, '/team6/relocalize', self.on_reloc, 10)
         self.create_subscription(Empty, '/team6/check', self.on_check, 10)
+        self.create_subscription(Empty, '/team6/ready', self.on_ready, 10)
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
         self.create_timer(0.05, self.publish_tf)
         self.create_timer(2.0, self.status)
@@ -148,10 +150,18 @@ class Localizer(Node):
         # 동점(대칭)이면 처음 찾은 출발 자리 쪽: 손으로 옮길 땐 보통 출발선에 다시 둔다
         self.req, self.req_prior = 'global', (self.start_pose or (0.0, 0.0, 0.0))
 
+    def on_ready(self, _msg):
+        """[12/12] 첫 Enter(준비): start 를 출발선이 아닌 곳에서 쳤을 수 있으니 무조건 지도 전체에서 다시 찾고,
+        그때 차가 보는 방향을 주행 방향으로 정한다 (출발선에 놓은 뒤라 정확). 동점이면 지도 원점(조교님 매핑 출발점) 쪽."""
+        self.get_logger().info('[loc] 준비: 출발 자리에서 지도 전체로 위치 찾는 중 (차를 움직이지 마세요)')
+        self.req, self.req_prior = 'ready', (self.start_pose or (0.0, 0.0, 0.0))
+
     def on_check(self, _msg):
         """출발 직전 확인: 지금 위치가 라이다와 잘 맞으면 그대로, 아니면(손으로 옮김) 지도 전체에서 다시 찾기"""
         ok = self.map_odom is not None and time.time() - self.last_good < 1.0 and self.last_score >= self.check_score
         if ok:
+            if not self.oriented and self.scan is not None:
+                self.set_direction(compose(self.map_odom, self.scan[1]))
             self.get_logger().info(f'[loc] 위치 확인: 그대로 (점수 {self.last_score:.2f})')
         else:
             self.get_logger().info(f'[loc] 위치 확인: 지금 위치가 라이다와 안 맞음 (점수 {self.last_score:.2f}) '
@@ -282,7 +292,7 @@ class Localizer(Node):
                 best, sc = self.search(prior, self.sub(pts, 60), 0.5, 0.05, math.radians(30), math.radians(3), sigma=0.1)
                 best, sc = self.refine(best, self.sub(pts, 120))
                 alts = []
-            else:
+            else:                                   # 'global', 'ready'
                 best, sc, alts = self.global_search(pts, prior)
             dt = time.time() - t0
             if sc < self.good_score:
@@ -294,6 +304,8 @@ class Localizer(Node):
                 self.map_odom = compose(best, inverse(ob))
             self.last_good, self.last_score = time.time(), sc
             self.n_found += 1
+            if req == 'ready' and sc >= self.good_score and not self.oriented:
+                self.set_direction(best)             # 로그(위치 찾음)보다 먼저 → start 가 로그를 본 뒤 주행 코드가 새 경로를 읽음
             amb = ' (확실)'
             risky = [a for a in alts if not self.symmetric(best, a)]
             if risky:
@@ -304,11 +316,6 @@ class Localizer(Node):
                 amb = ' (확실 · 트랙이 대칭이라 반대편과 구분은 안 되지만 경로가 똑같이 보여 주행엔 지장 없음)'
             self.get_logger().info(f'[loc] 위치 찾음 #{self.n_found}: x {best[0]:.2f} y {best[1]:.2f} '
                                    f'방향 {math.degrees(best[2]):.0f}° 점수 {sc:.2f} ({dt:.1f} s){amb}')
-            if self.first:
-                self.start_pose = best
-                if self.orient:
-                    self.orient_path(best)
-            self.first = False
         finally:
             self.busy = False
 
@@ -344,17 +351,31 @@ class Localizer(Node):
         return best[:3], best[3], alts
 
     def symmetric(self, a, b):
-        """a 대신 b 라고 착각해도 괜찮은가 = 지도 전체를 (a→b) 만큼 옮겨도 벽이 그대로 겹치는가 (대칭 트랙)"""
-        T = compose(b, inverse(a))
-        c, s = math.cos(T[2]), math.sin(T[2])
-        X = T[0] + c * self.occ_xy[:, 0] - s * self.occ_xy[:, 1]
-        Y = T[1] + s * self.occ_xy[:, 0] + c * self.occ_xy[:, 1]
-        ci = ((X - self.ox) / self.res).astype(int)
-        ri = ((Y - self.oy) / self.res).astype(int)
-        ok = (ci >= 0) & (ci < self.w) & (ri >= 0) & (ri < self.h)
-        d = np.full(len(X), D_CAP)
-        d[ok] = self.dist[ri[ok], ci[ok]]
-        return float(np.mean(d < 0.08)) > 0.9
+        """a 대신 b 라고 착각해도 괜찮은가 = 지도 전체를 (a→b) 만큼 옮겨도 벽이 그대로 겹치는가 (대칭 트랙).
+        b 는 덜 다듬어진 후보일 수 있어 (12/12: 반대편인데 9°·12 cm 어긋남) ±10°·±20 cm 안에서 가장 잘 겹치는 경우로 본다."""
+        best = 0.0
+        for dth in np.radians(np.arange(-10, 11, 2)):
+            for dx in (-0.2, -0.1, 0.0, 0.1, 0.2):
+                for dy in (-0.2, -0.1, 0.0, 0.1, 0.2):
+                    T = compose((b[0] + dx, b[1] + dy, b[2] + dth), inverse(a))
+                    c, s_ = math.cos(T[2]), math.sin(T[2])
+                    X = T[0] + c * self.occ_xy[:, 0] - s_ * self.occ_xy[:, 1]
+                    Y = T[1] + s_ * self.occ_xy[:, 0] + c * self.occ_xy[:, 1]
+                    ci = ((X - self.ox) / self.res).astype(int)
+                    ri = ((Y - self.oy) / self.res).astype(int)
+                    ok = (ci >= 0) & (ci < self.w) & (ri >= 0) & (ri < self.h)
+                    d = np.full(len(X), D_CAP)
+                    d[ok] = self.dist[ri[ok], ci[ok]]
+                    best = max(best, float(np.mean(d < 0.1)))
+                    if best > 0.95:
+                        return True
+        return False
+
+    def set_direction(self, pose):
+        self.start_pose = pose
+        self.oriented = True
+        if self.orient:
+            self.orient_path(pose)
 
     def orient_path(self, pose):
         """차가 보는 방향과 글로벌 패스 방향이 반대면 경로 순서를 뒤집어 저장 (주행 방향 = 차가 처음 놓인 방향)"""

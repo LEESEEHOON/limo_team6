@@ -354,11 +354,13 @@ switch_to_loc() {
 # ---------------- start (12/09 시험): 조교님 지도 → 위치추정 → 조향 보정 → Enter → 주행 ----------------
 loc_said() { grep -c "$1" "$LOG" 2>/dev/null; }
 loc_last() { grep "$1" "$LOG" | tail -1 | sed 's/.*\[loc\]/  [위치]/'; }
-# 출발 전 위치 확인: 지금 위치가 라이다와 맞으면 그대로, 안 맞으면(손으로 많이 옮김) 위치추정이 지도 전체에서 다시 찾는다
+# 출발 전 위치 확인 ($1 = check | ready)
+#   ready (첫 Enter): start 를 출발선이 아닌 곳에서 쳤어도 되게, 출발 자리에서 무조건 지도 전체로 다시 찾고 주행 방향을 정함
+#   check (그 뒤):   지금 위치가 라이다와 맞으면 그대로, 안 맞으면(손으로 많이 옮김) 지도 전체에서 다시 찾음
 loc_check() {
   local c0 n0 line
   c0=$(loc_said '\[loc\] 위치 확인: 그대로'); n0=$(loc_said '\[loc\] 위치 찾음 #\|위치를 확실히 못 찾음')
-  q "ros2 topic pub --once /team6/check std_msgs/msg/Empty '{}'" >/dev/null 2>&1
+  q "ros2 topic pub --once /team6/${1:-check} std_msgs/msg/Empty '{}'" >/dev/null 2>&1
   for _ in $(seq 40); do
     [ "$(loc_said '\[loc\] 위치 확인: 그대로')" -gt "$c0" ] && { loc_last '\[loc\] 위치 확인: 그대로'; return 0; }
     if [ "$(loc_said '\[loc\] 위치 찾음 #\|위치를 확실히 못 찾음')" -gt "$n0" ]; then
@@ -435,7 +437,7 @@ do_given() {
   else
     setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   fi
-  echo -n "      차가 어디 있는지 지도에서 찾는 중 (차를 움직이지 마세요)"
+  echo -n "      위치추정 켜는 중 (start 는 아무 데서나 쳐도 됨. 출발선에 놓고 Enter(준비) 때 다시 찾고 주행 방향도 그때 정함)"
   ok=""
   for i in $(seq 120); do
     grep -q '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음' "$LOG" 2>/dev/null && { ok=1; break; }
@@ -447,8 +449,8 @@ do_given() {
     echo "[X] 위치추정이 시작되지 않음. 로그 마지막 부분:"; tail -15 "$LOG"
     echo "    → 라이다(/scan)·odom 이 나오는지 ./team6.sh check"; exit 1
   fi
-  loc_last '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음'
-  grep '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대' "$LOG" | tail -1 | sed 's/.*\[loc\]/  [위치]/'
+  echo "  [위치] 위치추정 켜짐 (지금 자리: $(loc_last '\[loc\] 위치 찾음 #1\|위치를 확실히 못 찾음' | sed 's/^ *\[위치\] //' | cut -c1-60)…)"
+  READY_DONE=""
   # 4) 조향 보정 (이 리모 처음일 때만 물어봄)
   ensure_calib
   # 5) 주행 (Enter). 멈추면 손으로 고쳐 놓고 Enter
@@ -458,8 +460,17 @@ do_given() {
     read -r -p "       Enter = 준비 (위치 확인 → 출발 대기) / q = 끝내기 : " a
     [ "$a" = q ] && exit 0
     pgrep_ 'localizer.py' || { echo "[X] 위치추정이 꺼져 있어요. 로그: tail -30 $LOG → q 로 끄고 start 다시"; exit 1; }
-    echo "[*] 위치 확인..."
-    if ! loc_check; then
+    if [ -z "$READY_DONE" ]; then
+      echo "[*] 출발 자리에서 위치 찾는 중 (차를 움직이지 마세요, 1~몇 초)..."
+      o0=$(loc_said '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대')
+      if loc_check ready; then READY_DONE=1; ok_loc=1; else ok_loc=""; fi
+      [ "$(loc_said '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대')" -gt "$o0" ] && \
+        loc_last '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대'
+    else
+      echo "[*] 위치 확인..."
+      if loc_check check; then ok_loc=1; else ok_loc=""; fi
+    fi
+    if [ -z "$ok_loc" ]; then
       echo "       → 차를 직선 구간 트랙 가운데에 진행 방향으로 두면 더 확실해요"
       read -r -p "       Enter = 그래도 출발 / q = 다시 놓고 처음부터 : " a
       [ "$a" = q ] && continue
