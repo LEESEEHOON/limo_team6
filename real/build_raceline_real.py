@@ -414,7 +414,7 @@ class LapRecorder(Node):
                 f.write(f'P5\n{w} {h}\n255\n'.encode() + img.tobytes())
             with open(base + '.yaml', 'w') as f:
                 f.write(f'image: practice_map.pgm\nmode: trinary\nresolution: {grid.res}\n'
-                        f'origin: [{grid.ox}, {grid.oy}, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n')
+                        f'origin: [{grid.ox}, {grid.oy}, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n')
             self.get_logger().info(f'연습 지도 저장: {base}.pgm / .yaml (조교님 지도가 없을 때 start 가 씀)')
         except Exception as e:      # noqa: BLE001
             self.get_logger().warn(f'연습 지도 저장 실패: {e}')

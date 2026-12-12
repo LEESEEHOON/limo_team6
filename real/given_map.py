@@ -78,6 +78,13 @@ def load_map(yaml_path):
     p = img / mx if int(m.get('negate', 0)) else (mx - img) / mx      # 1 = 벽일 확률
     occ_t, free_t = float(m.get('occupied_thresh', 0.65)), float(m.get('free_thresh', 0.196))
     occ, free = p > occ_t, p < free_t
+    # [12/12] trinary 지도의 205 = '모르는 칸'(안 본 곳). free_thresh 가 0.25(nav2 map_saver 기본)면 205(=0.196)가
+    #   빈 칸으로 읽혀서 벽 바깥까지 트랙이 됨 (실차 연습 지도에서 경로가 바깥벽 밖을 돎) → 설정과 상관없이 모르는 칸으로
+    if str(m.get('mode', 'trinary')).lower() == 'trinary' and mx == 255:
+        unknown = img == 205
+        if unknown.any():
+            free &= ~unknown
+            occ &= ~unknown
     return occ[::-1].copy(), free[::-1].copy(), res, ox, oy
 
 
@@ -201,8 +208,44 @@ def ring_path(sk, a):
     return [a] + out[::-1] if out else None
 
 
-def track_loop(occ, free, res, ox, oy, log=print):
-    """트랙 가운데 고리 (지도 좌표 N×2). 지도 원점(조교님 매핑 출발점) 근처 덩어리를 우선."""
+def erode8(m):
+    out = m.copy()
+    for dr, dc in N8:
+        out &= shift(m, dr, dc)
+    return out
+
+
+def outer_loop(region, res, o):
+    """[12/12] 가장 바깥 한 바퀴: 트랙 뼈대(가운데 선) 중 바깥 고리만.
+    블록이 여러 개(예: 블록 2개 + 사이 통로)면 뼈대에 고리가 여러 개라 예전 방식은 작은 고리를 고를 수 있었다 (12/12 실차 연습 지도).
+    뼈대로 둘러싸인 안쪽을 메운 뒤, 바깥(메운 덩어리 밖)에 닿은 뼈대 칸만 남기면 바깥 고리. 블록이 하나면 예전과 같은 고리."""
+    sk = prune(zhang_suen(region))
+    if sk.sum() < 20:
+        return None, 0
+    lab, n = components(~sk)                      # 뼈대가 나눈 영역들 (4-연결)
+    border = set(np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]]).tolist())
+    inside = [k for k in range(1, n + 1) if k not in border]
+    outside = np.isin(lab, list(border - {0}))
+    touch = np.zeros_like(sk)
+    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        touch |= shift(outside, dr, dc)
+    B = prune(sk & touch)
+    if B.sum() < 20:
+        return None, len(inside)
+    nb = sum(shift(B.astype(np.uint8), dr, dc) for dr, dc in N8)
+    rr, cc = np.nonzero(B & (nb == 2))
+    if len(rr) == 0:
+        return None, len(inside)
+    k = int(np.argmin((rr - o[0]) ** 2 + (cc - o[1]) ** 2))
+    path = ring_path(B, (int(rr[k]), int(cc[k])))
+    if not path or len(path) < 0.5 * B.sum():
+        return None, len(inside)
+    return path, len(inside)
+
+
+def track_loop(occ, free, res, ox, oy, log=print, mode='outer'):
+    """트랙 한 바퀴 고리 (지도 좌표 N×2). 지도 원점(조교님 매핑 출발점) 근처 덩어리를 우선.
+    mode='outer'(기본): 가운데 블록을 모두 감싸는 가장 바깥 한 바퀴 / 'inner': 뼈대에서 찾은 고리(예전 방식)"""
     lab, n = components(free)
     if n == 0:
         raise SystemExit('[X] 지도에 빈 칸(흰색)이 없음 → yaml 의 free_thresh / negate 확인')
@@ -220,6 +263,14 @@ def track_loop(occ, free, res, ox, oy, log=print):
         pick = int(np.argmax(sizes))
     region = lab == pick
     log(f'트랙 영역: {region.sum() * res * res:.1f} m² (빈 칸 덩어리 {n}개 중 {"원점 근처" if pick != int(np.argmax(sizes)) else "가장 큰 것"})')
+    if mode == 'outer':
+        path, nh = outer_loop(region, res, o)
+        if path:
+            pts = np.array([(ox + (c + 0.5) * res, oy + (r + 0.5) * res) for r, c in path])
+            log(f'바깥 한 바퀴 고리 (뼈대가 둘러싼 칸 {nh}곳 바깥), 길이 약 {np.hypot(*np.diff(pts, axis=0).T).sum():.1f} m '
+                '(블록 하나만 도는 경로를 원하면 --loop inner)')
+            return pts
+        log('바깥 고리를 못 찾음 → 뼈대 방식으로')
     sk = prune(zhang_suen(region))
     if sk.sum() < 20:
         raise SystemExit('[X] 트랙 가운데 고리를 못 찾음 (막힌 고리 모양의 트랙이 아님?) → 지도 그림 확인')
@@ -260,6 +311,8 @@ def main():
     ap.add_argument('yaml', nargs='?')
     ap.add_argument('--keep', type=float, default=0.25, help='최소 곡률 라인이 벽에서 남길 거리 [m]')
     ap.add_argument('--kmax', type=float, default=1.6)
+    ap.add_argument('--loop', default='outer', choices=['outer', 'inner'],
+                    help='outer = 가운데 블록을 모두 감싸는 바깥 한 바퀴(기본), inner = 뼈대 고리(예전)')
     ap.add_argument('--out', default=B.OUT_CSV)
     ap.add_argument('--grid', default=GRID_NPZ)
     a = ap.parse_args()
@@ -271,7 +324,7 @@ def main():
     os.makedirs(os.path.dirname(a.grid), exist_ok=True)
     np.savez_compressed(a.grid, occ=occ, free=free, res=res, ox=ox, oy=oy)
     print(f'[저장] 벽 지도 {a.grid}')
-    loop = track_loop(occ, free, res, ox, oy)
+    loop = track_loop(occ, free, res, ox, oy, mode=a.loop)
     B.OUT_CSV = a.out
     B.OUT_PNG = os.path.splitext(a.out)[0] + '.png'
     os.environ.setdefault('RACELINE_OPT_DIR', '/nonexistent')     # 리모엔 최적화 도구 없음 → 바로 리모용 계산
