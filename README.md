@@ -5,7 +5,8 @@
 ## 리모 받으면 (리모 화면 터미널)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash; bash
+curl -fsSL is.gd/limoteam6 | bash; bash
+# 단축 주소가 안 되면: curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash; bash
 t6build          # 도커 이미지 (처음 한 번, 와이파이 필요)
 start            # 지도 → 경로 → 위치 찾기 → (처음이면 조향 보정) → Enter 준비 → Enter 출발
 t6clean          # 경기 끝나고 5분 안에: 도커·코드 삭제 (y)
