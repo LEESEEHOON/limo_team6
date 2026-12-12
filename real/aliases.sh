@@ -12,5 +12,7 @@ alias race="$T6/team6.sh race"        # 비상 재시작 (출발 자리·방향�
 alias t6check="$T6/team6.sh check"    # 상태 확인
 alias t6status="$T6/team6.sh status"  # control_mode (1 = 코드, 3 = 리모컨)
 alias t6track="$T6/team6.sh track"    # 주행 중 글로벌 패스 이탈(cm) 보기 (다른 터미널)
+alias t6build="$T6/team6.sh build"    # [대회] 도커 이미지 만들기 (처음 한 번, 와이파이 필요)
+alias t6clean="$T6/team6.sh clean"    # [대회] 경기 끝나고 5분 안에: 노드 끄고 도커·코드 삭제 (y 확인)
 alias t6calib="$T6/team6.sh calib"    # 조향 보정값 측정 (map/start 를 켜 둔 채 다른 터미널에서)
 alias t6pull="git -C $HOME/Documents/team6/limo_team6 pull"   # 코드 최신으로

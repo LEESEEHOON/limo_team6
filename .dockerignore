@@ -1,0 +1,7 @@
+# 이미지에는 real/ 코드만 (지도·경로 결과, 캐시, 문서 PDF 는 뺌)
+*
+!real
+real/maps
+real/q1_raceline_real.csv
+real/q1_raceline_real.png
+**/__pycache__

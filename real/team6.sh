@@ -8,6 +8,9 @@
 #              위치추정은 계속 켜져 있어 손으로 조금 옮겨도 따라감. Enter 때 한 번 더 확인하고 안 맞으면 자동으로 다시 찾음
 #   mapstart 예전 방식: bringup + SLAM → teleop 한 바퀴 → 글로벌 패스 → Enter → 주행 (연습 지도 maps/practice_map.* 도 저장
 #              → 조교님 지도가 없을 때 start 가 이걸 씀). 저장된 경로가 있으면 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로
+#   build    [대회 규칙] 도커 이미지(team6_limo) 만들기 (리모에서 처음 한 번, 와이파이 필요) → 이후 start 는 자동으로 도커 안에서
+#            (bringup 만 본체). 이미지가 없으면 예전처럼 본체에서. 도커 안 쓰려면 T6_NODOCKER=1 start
+#   clean    [대회 규칙] 경기 끝나고 5분 안에: 노드 끄고 도커 이미지·컨테이너와 ~/Documents/team6 삭제 (y 확인)
 #   stop     다른 터미널에서 차만 멈추기 (start 화면은 메뉴로 돌아감)
 #   stopall  전부 끄기
 #
@@ -21,6 +24,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 LAUNCH_REL=launch/team6.launch.py
 DOMAIN='export ROS_DOMAIN_ID=6; export ROS_LOCALHOST_ONLY=0;'
 PKILL_PAT='ros2 launch|slam_toolbox|localizer.py|build_raceline_real|raceline_pursuit_real|teleop_twist_keyboard|scan_fix.py|cmd_vel_to_ack.py|limo_base|ydlidar|ekf_node|component_container|robot_state_publisher|joint_state_publisher|static_transform_publisher'
+
+IMG6=team6_limo:latest      # [12/12 대회 규칙] 우리 도커 이미지 (docker/Dockerfile)
+C6=team6_run                # start 때 띄우는 컨테이너
+if docker info >/dev/null 2>&1; then DK=docker; else DK="sudo docker"; fi
 
 if [ "$(whoami)" = "agilex" ]; then
   # ---------------- LIMO1: 도커 컨테이너 안에서 실행 ----------------
@@ -68,6 +75,40 @@ else
     command -v ros2 >/dev/null || [ -f /opt/ros/humble/setup.bash ] || { echo "[X] ROS 2 가 없음"; exit 1; }
     q "ros2 pkg list" | grep -qx wego || echo "[!] wego 패키지가 안 보임 → 이 터미널에서 'ros2 launch wego teleop_launch.py' 가 되는지 먼저 확인"
   }
+  # ---- [12/12 대회 규칙] 도커: 이미지가 있으면 start/drive/calib/track 은 도커 안, bringup(wego)만 본체 ----
+  #   리모의 ~/Documents/team6 를 같은 경로로 연결 → 최신 코드·조교님 지도·조향 보정값을 그대로 씀.
+  #   같은 사용자 번호(--user)로 돌려서 본체에서 pgrep/pkill 이 되고, 만든 파일도 내 것 (clean 으로 지울 수 있음).
+  #   --network host --ipc host: 본체 bringup 과 ROS 통신 (ipc 를 안 나누면 같은 컴퓨터끼리 공유메모리 통신이 끊김)
+  if [ -z "$T6_NODOCKER" ] && case "$1" in start|drive|calib|track) true ;; *) false ;; esac \
+     && $DK image inspect "$IMG6" >/dev/null 2>&1; then
+    DOCKER=1
+    T6DIR="$(dirname "$(dirname "$R")")"
+    HOSTENV="$ENV"
+    ENV="source /opt/ros/humble/setup.bash; $DOMAIN"
+    dk_up() {
+      [ "$($DK inspect -f '{{.State.Running}}' "$C6" 2>/dev/null)" = true ] && return 0
+      $DK rm -f "$C6" >/dev/null 2>&1
+      $DK run -d --name "$C6" --network host --ipc host --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -v "$T6DIR:$T6DIR" -w "$R" "$IMG6" sleep infinity >/dev/null \
+        || { echo "[X] 도커 컨테이너를 못 띄움 → T6_NODOCKER=1 start 로 본체에서"; exit 1; }
+    }
+    run()    { dk_up; if [ -t 0 ]; then $DK exec -it "$C6" bash -c "cd $R; $ENV $1"; else $DK exec -i "$C6" bash -c "cd $R; $ENV $1"; fi; }   # 터미널이면 -t (Ctrl+C 가 안으로 감)
+    q()      { dk_up; $DK exec "$C6" bash -c "$ENV $1"; }
+    prepare() {
+      command -v ros2 >/dev/null || [ -f /opt/ros/humble/setup.bash ] || { echo "[X] 본체에 ROS 2 가 없음 (bringup 용)"; exit 1; }
+      bash -c "$HOSTENV ros2 pkg list" | grep -qx wego || echo "[!] 본체에 wego 패키지가 안 보임 → bringup 확인"
+      echo "[도커] 우리 프로그램은 도커($IMG6) 안에서, bringup 만 본체에서 (도커 안 쓰려면 T6_NODOCKER=1)"
+      dk_up
+    }
+    host_bringup() {   # bringup 은 본체에서 (드라이버·라이다가 본체에 설치돼 있음)
+      if pgrep -f 'lib/limo_base/limo_base' >/dev/null; then
+        echo "[*] bringup 이 이미 떠 있음 → 그대로 사용"; return 0
+      fi
+      (cd "$R" && setsid bash -c "$HOSTENV ros2 launch wego teleop_launch.py" > /tmp/team6_bringup.log 2>&1 &)
+      MAP_BRINGUP=true
+      echo "[*] 본체 bringup 켬 (로그: /tmp/team6_bringup.log), 8초 기다림"; sleep 8
+    }
+  fi
 fi
 
 [ -f "$R/$LAUNCH_REL" ] || { echo "[X] $R/$LAUNCH_REL 없음 → git clone / git pull 먼저"; exit 1; }
@@ -123,7 +164,7 @@ build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   # 주행은 laps 를 안 주면 계속 돈다 (laps:=0)
   if [ "$mode" != map ] && ! printf '%s\n' "$@" | grep -q '^laps:='; then set -- "$@" 'laps:=0'; fi
   b=true
-  if [ "$mode" = drive ]; then b=false
+  if [ "$mode" = drive ] || [ -n "$DOCKER" ]; then b=false
   elif pgrep_ 'lib/limo_base/limo_base'; then
     echo "[*] bringup 이 이미 떠 있음 → 그대로 사용 (두 개 띄우면 시리얼 checksum 에러)"; b=false
   fi
@@ -158,6 +199,7 @@ map_cleanup() {
   pkill_ 'team6.launch.py'
   sleep 4
   pgrep_ "$OURS" && { pkillT_ "$OURS"; sleep 2; }
+  [ -n "$DOCKER" ] && $DK rm -f "$C6" >/dev/null 2>&1
   if [ "$MAP_BRINGUP" = true ]; then echo "[OK] 다 꺼짐"; else echo "[OK] 끝. bringup 은 원래 떠 있던 거라 그대로 둠 (전부 끄려면 ./team6.sh stop all)"; fi
 }
 
@@ -412,7 +454,10 @@ do_given() {
   build_args given "$@"
   MAP_BRINGUP=$b
   echo "[3/4] bringup + 위치추정 켜는 중. 로그: tail -f $LOG"
-  if [ "$ROBOT" = LIMO1 ]; then
+  if [ -n "$DOCKER" ]; then
+    host_bringup
+    setsid $DK exec "$C6" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
+  elif [ "$ROBOT" = LIMO1 ]; then
     sudo docker exec "$C" bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
   else
     setsid bash -c "$ENV ros2 launch $R/$LAUNCH_REL $ARGS" > "$LOG" 2>&1 &
@@ -496,6 +541,7 @@ case "$cmd" in
     run_launch drive "$@" ;;
   stop)
     if [ "$1" = all ]; then
+      $DK rm -f "$C6" >/dev/null 2>&1
       pkill_ "$PKILL_PAT"
       sleep 3
       if pgrep_ "$PKILL_PAT"; then
@@ -524,6 +570,31 @@ case "$cmd" in
     pgrep_ 'teleop_twist_keyboard' && { echo "[X] 키보드 조종(teleop)이 켜져 있음 → 끄고 다시"; exit 1; }
     cargs=""; for x in "$@"; do cargs="$cargs $(printf '%q' "$x")"; done
     run "python3 $R/calib_steer.py --output $OUTPUT --save $CALF$cargs" ;;
+  build)   # [대회 규칙] 도커 이미지 만들기 (리모에서 처음 한 번, 와이파이 필요, 5~15분)
+    REPO="$(dirname "$R")"
+    [ -f "$REPO/docker/Dockerfile" ] || { echo "[X] $REPO/docker/Dockerfile 없음 → t6pull"; exit 1; }
+    echo "[*] 도커 이미지 $IMG6 만드는 중 (ROS 2 Humble 기본 이미지 받기 + 패키지 설치, 와이파이 필요)..."
+    $DK build -t "$IMG6" -f "$REPO/docker/Dockerfile" "$REPO" || { echo "[X] 이미지 만들기 실패 (와이파이 확인)"; exit 1; }
+    $DK run --rm "$IMG6" bash -c "source /opt/ros/humble/setup.bash && python3 -c 'import numpy, yaml, rclpy, tf2_ros, ackermann_msgs.msg, nav_msgs.msg; print(\"[OK] 이미지 안 패키지 확인\")'" \
+      || { echo "[X] 이미지 안 확인 실패"; exit 1; }
+    $DK images "$IMG6"
+    echo "[OK] 이제 start 가 자동으로 도커 안에서 돌아요 (와이파이 없어도 됨). 제출용 파일: docker/실행방법.md 참고" ;;
+  clean)   # [대회 규칙] 경기 끝나고 5분 안에 도커와 코드 삭제
+    T6DIR="$(dirname "$(dirname "$R")")"
+    case "$T6DIR" in */Documents/team6) ;; *) echo "[X] 지울 폴더가 이상함: $T6DIR (안 지움)"; exit 1 ;; esac
+    echo "[!] 지울 것: 실행 중인 우리 노드·bringup, 도커 컨테이너($C6, limo_humble_team6)·이미지($IMG6), 폴더 $T6DIR, ~/.bashrc 의 alias 줄"
+    read -r -p "    정말 지울까요? y = 지우기 / 그 외 = 취소 : " a
+    [ "$a" = y ] || { echo "취소"; exit 0; }
+    pkill -INT -f "$PKILL_PAT" 2>/dev/null; sleep 3; pkill -TERM -f "$PKILL_PAT" 2>/dev/null
+    $DK rm -f "$C6" limo_humble_team6 >/dev/null 2>&1
+    $DK rmi -f "$IMG6" >/dev/null 2>&1 && echo "[OK] 도커 이미지 $IMG6 삭제" || echo "[*] 도커 이미지 $IMG6 없음"
+    sed -i '/limo_team6\/real\/aliases.sh/d' "$HOME/.bashrc" 2>/dev/null
+    rm -f /tmp/team6_*.log
+    cd / && rm -rf "$T6DIR" 2>/dev/null || sudo rm -rf "$T6DIR"
+    [ -e "$T6DIR" ] && echo "[X] $T6DIR 가 남아 있음 → sudo rm -rf $T6DIR" || echo "[OK] $T6DIR 삭제"
+    $DK image inspect "$IMG6" >/dev/null 2>&1 && echo "[X] 이미지가 남아 있음 → $DK rmi -f $IMG6" \
+      || echo "[OK] 끝. (ros:humble-ros-base 기본 이미지는 다른 팀도 쓸 수 있어 남겨 둠. 지우려면: $DK rmi ros:humble-ros-base)"
+    echo "    이 터미널의 alias(start 등)는 터미널을 닫으면 사라져요." ;;
   track)   # 글로벌 패스를 얼마나 잘 따라가는지 숫자로 (주행 중 다른 터미널에서, 보기만 함)
     prepare
     run "python3 $R/track_check.py" ;;
