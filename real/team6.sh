@@ -5,6 +5,7 @@
 #              → 글로벌 패스 자동 생성 → bringup + 위치추정(localizer.py) → 차가 놓인 자리·방향을 지도에서 찾음
 #              → 조향 보정(처음 리모만) → Enter → 자율주행 (주행 방향 = 처음 차가 보는 방향)
 #              → Ctrl+C 로 멈추면 손으로 차를 고쳐 놓고 Enter 다시 / 숫자로 속도 / q 끝
+#              리모 화면 RViz 기본 켜짐 (끄기: start rviz:=false)
 #              위치추정은 계속 켜져 있어 손으로 조금 옮겨도 따라감. Enter 때 한 번 더 확인하고 안 맞으면 자동으로 다시 찾음
 #   mapstart 예전 방식: bringup + SLAM → teleop 한 바퀴 → 글로벌 패스 → Enter → 주행 (연습 지도 maps/practice_map.* 도 저장
 #              → 조교님 지도가 없을 때 start 가 이걸 씀). 저장된 경로가 있으면 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로
@@ -430,6 +431,8 @@ pursuit_cmd() {   # DRIVE_ARGS(v_max:= laps:= extra:=) → 주행 코드 직접 
 
 do_given() {
   prepare
+  # [12/12] 대회 때 리모 화면에서 지도·경로를 보고 2D Pose Estimate 도 쓸 수 있게 RViz 기본 켜짐 (끄기: start rviz:=false)
+  printf '%s\n' "$@" | grep -q '^rviz:=' || set -- "$@" rviz:=true
   if pgrep_ 'slam_toolbox|localizer.py'; then
     echo "[X] SLAM/위치추정이 이미 켜져 있음 (다른 터미널의 start/map?) → ./team6.sh stop all 후 다시"; exit 1
   fi
