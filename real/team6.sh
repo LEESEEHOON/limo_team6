@@ -382,7 +382,7 @@ loc_check() {
 }
 
 pursuit_cmd() {   # DRIVE_ARGS(v_max:= laps:= extra:=) → 주행 코드 직접 실행 명령 (출발 대기 wait_go)
-  local v=1.0 l=0 ex="" a
+  local v=1.2 l=0 ex="" a     # [12/12] 기본 최고 1.2 m/s (가짜 차 실차 지도 3/3 안 닿음). 더 빠르게: start v_max:=1.5
   for a in "${DRIVE_ARGS[@]}"; do
     case "$a" in v_max:=*) v=${a#v_max:=} ;; laps:=*) l=${a#laps:=} ;; extra:=*) ex=${a#extra:=} ;; esac
   done
@@ -414,12 +414,19 @@ do_given() {
   echo "[1/4] 지도: $Y"
   # 2) 글로벌 패스: 지도나 코드가 바뀌었을 때만 새로 만든다
   SRC="$(dirname "$(dirname "$R")")/.given_src"
+  # [12/12] 경로가 이 리모의 실제 조향 한계(최소 회전반경)를 넘지 않게: 조향 보정값(저장값, 없으면 0.41/0.0237)으로
+  #   실제 최대 조향 = (명령 상한 0.51 - |trim|) × scale → 최대 곡률 = tan(그것) / 축거 0.2 (최대 1.6)
+  #   12/12 가짜 차(실차 연습 지도): 반경 0.70 m 코너 경로는 이 리모(반경 약 1 m)가 못 돌아 빠르게 하면 블록 모서리에 닿음
+  #   → 이 값으로 만든 경로(반경 1.18 m)는 최고 1.2 m/s 에서도 3/3 안 닿고 랩 19.9 → 17.6 s
+  KMAX=$(awk -v f="$CALF" 'BEGIN{s=0.41; t=0.0237; while((getline l < f)>0){split(l,a," "); if(a[1]=="steer_scale")s=a[2]; if(a[1]=="steer_trim")t=a[2]}
+         if(t<0)t=-t; r=(0.51-t)*s; k=sin(r)/cos(r)/0.20; if(k>1.6)k=1.6; printf "%.2f", k}')
+  echo "      (경로 곡률 한계 $KMAX = 이 리모 최소 회전반경 약 $(awk -v k=$KMAX 'BEGIN{printf "%.2f", 1/k}') m)"
   PGM="$(dirname "$Y")/$(awk '$1=="image:"{print $2}' "$Y")"
   if [ ! -f "$CSV" ] || [ ! -f "$R/maps/q1_grid.npz" ] || [ "$Y" -nt "$CSV" ] || [ "$PGM" -nt "$CSV" ] \
-     || [ "$R/given_map.py" -nt "$CSV" ] || [ "$(cat "$SRC" 2>/dev/null)" != "$Y" ]; then
+     || [ "$R/given_map.py" -nt "$CSV" ] || [ "$(cat "$SRC" 2>/dev/null)" != "$Y $KMAX" ]; then
     echo "[2/4] 지도에서 글로벌 패스 만드는 중..."
-    run "python3 $R/given_map.py $Y" || { echo "[X] 글로벌 패스를 못 만듦 (위 메시지 확인)"; exit 1; }
-    echo "$Y" > "$SRC"
+    run "python3 $R/given_map.py $Y --kmax $KMAX" || { echo "[X] 글로벌 패스를 못 만듦 (위 메시지 확인)"; exit 1; }
+    echo "$Y $KMAX" > "$SRC"
   else
     echo "[2/4] 글로벌 패스: 이미 만든 것 사용 ($CSV)"
   fi
