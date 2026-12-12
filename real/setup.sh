@@ -1,7 +1,7 @@
 #!/bin/bash
 # 새 리모 준비 (코드 받기/최신화 + alias 설정). 여러 번 실행해도 안전 — 지워졌으면 다시 실행하면 됨.
-# 리모에서 (LIMO1 은 컨테이너 밖) 한 줄:
-#   curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash && . ~/Documents/team6/limo_team6/real/aliases.sh
+# 리모에서 (LIMO1 은 컨테이너 밖) 한 줄 (끝의 '; bash' = 새 셸을 열어 alias 를 바로 씀):
+#   curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash; bash
 
 D="$HOME/Documents/team6"
 REPO="$D/limo_team6"
@@ -30,4 +30,5 @@ fi
 
 echo
 echo "[OK] 준비 끝 ($(whoami)@$(hostname), 최신 커밋: $(git -C "$REPO" log -1 --format='%h %s' 2>/dev/null))"
-echo "     다음: start   (저장된 맵이 있으면 o = 그걸로 바로 주행)"
+echo "     (설치 명령 끝의 '; bash' 가 새 셸을 열어 start 등 단축 명령이 바로 됨. 메뉴가 뜨면 1)"
+echo "     다음: start  (처음이면 t6build 로 도커 이미지 먼저)"

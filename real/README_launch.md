@@ -22,7 +22,7 @@ alias 설정 후에는 어느 폴더에서든 `map` / `drive` / `stop` / `stopal
 | 따로 하기 | 터미널 1 `map`, 터미널 2 `drive` |
 | 비상 재시작 | `race` (출발 자리·방향에서) |
 | 상태 확인 | `t6check`, `t6status` |
-| 새 리모 준비 | `curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh \| bash && . ~/Documents/team6/limo_team6/real/aliases.sh` |
+| 새 리모 준비 | `curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh \| bash; bash` |
 
 - 컨테이너가 없으면 만들고, 빠진 패키지(EKF용 `libgeographic19`, `ros-humble-geographic-msgs` 등)는 알아서 설치한다.
 - 누가 bringup 을 이미 띄웠으면 새로 띄우지 않고 그걸 쓴다 (두 개 띄우면 `Check sum failed`).

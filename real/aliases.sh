@@ -1,5 +1,5 @@
 # 팀6 LIMO 단축 명령 — 어느 폴더에서든 바로 사용 (LIMO1 은 컨테이너 밖, PRO 는 그냥)
-#   새 리모: curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash && . ~/Documents/team6/limo_team6/real/aliases.sh
+#   새 리모: curl -fsSL https://raw.githubusercontent.com/LEESEEHOON/limo_team6/main/real/setup.sh | bash; bash
 T6="$HOME/Documents/team6/limo_team6/real"
 
 alias start="$T6/team6.sh start"      # ★ 시험: 조교님 지도(given_map/) → 위치 찾기 → 조향 보정 → Enter → 주행
