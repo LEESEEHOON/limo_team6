@@ -5,7 +5,7 @@
 #              → 글로벌 패스 자동 생성 → bringup + 위치추정(localizer.py) → 차가 놓인 자리·방향을 지도에서 찾음
 #              → 조향 보정(처음 리모만) → Enter → 자율주행 (주행 방향 = 처음 차가 보는 방향)
 #              → Ctrl+C 로 멈추면 손으로 차를 고쳐 놓고 Enter 다시 / 숫자로 속도 / q 끝
-#              리모 화면 RViz 기본 켜짐 (끄기: start rviz:=false)
+#              리모 화면 RViz 기본 켜짐 (start·mapstart·map·race 모두, 끄기: rviz:=false)
 #              위치추정은 계속 켜져 있어 손으로 조금 옮겨도 따라감. Enter 때 한 번 더 확인하고 안 맞으면 자동으로 다시 찾음
 #   mapstart 예전 방식: bringup + SLAM → teleop 한 바퀴 → 글로벌 패스 → Enter → 주행 (연습 지도 maps/practice_map.* 도 저장
 #              → 조교님 지도가 없을 때 start 가 이걸 씀). 저장된 경로가 있으면 묻는다: Enter = 새로 매핑 / o = 저장된 맵으로
@@ -118,7 +118,8 @@ find_display() {   # RViz 를 띄울 화면 찾기 (PRO)
 
 build_args() {   # $1 = mode, 나머지 = launch 인자 → ARGS
   mode=$1; shift
-  # 리모 화면 RViz 는 기본으로 끔 (12/07: 리모 계산 여유. 지도는 노트북 laptop_rviz.sh 로). 켜려면 start rviz:=true
+  # [12/12] 리모 화면 RViz 기본 켜짐 (start·mapstart·map·race 모두). 끄려면 rviz:=false. drive 는 RViz 를 안 띄움
+  printf '%s\n' "$@" | grep -q '^rviz:=' || set -- "$@" rviz:=true
   if printf '%s\n' "$@" | grep -qx 'rviz:=true'; then
     if [ "$mode" = drive ]; then
       kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done; set -- "${kept[@]}"
@@ -416,8 +417,8 @@ do_given() {
   # 3) bringup + 위치추정 (뒤에서, 주행 중 Ctrl+C 가 안 닿게 별도 세션)
   want_rviz=""; printf '%s\n' "$@" | grep -qx 'rviz:=true' && want_rviz=1
   if [ -n "$DOCKER" ]; then
-    kept=(); for a in "$@"; do [ "$a" = 'rviz:=true' ] || kept+=("$a"); done
-    build_args given "${kept[@]}"
+    kept=(); for a in "$@"; do case "$a" in rviz:=*) ;; *) kept+=("$a") ;; esac; done
+    build_args given "${kept[@]}" rviz:=false
   else
     build_args given "$@"
   fi
