@@ -99,6 +99,8 @@ class RacelinePursuit(Node):
         self.mo_good = None
         self.n_jump = 0
         self.jump_accept = p('jump_accept', 1.0).value          # [12/12] 바뀐 위치가 이만큼[s] 계속되면 진짜로 보고 받아들임
+        self.relock_dist = p('relock_dist', 0.8).value          # [12/14] 경로에서 이만큼[m] 넘게 떨어지면 경로 전체에서 다시 찾음
+        self.n_relock = 0
         self.jump_since = None
         self.scan_timeout = p('scan_timeout', 0.5).value    # 이 시간 동안 라이다가 안 오면 정지 [s]
         self.wheelbase = p('wheelbase', 0.20).value         # LIMO 축거 200 mm (시뮬은 0.24)
@@ -511,6 +513,13 @@ class RacelinePursuit(Node):
             return 0.0
         ids = (self.idx + np.arange(-5, 40)) % self.n   # 직전 위치 주변만 검색
         d = np.hypot(self.xy[ids, 0] - x, self.xy[ids, 1] - y)
+        if float(d.min()) > self.relock_dist:
+            # [12/14] 차를 손으로 멀리 옮기면(또는 위치추정이 조금씩 따라잡아 '튐'으로 안 잡히면) 주변 검색 범위 밖이라
+            # 옛날 자리 근처 경로를 계속 따라가던 문제 → 경로 전체에서 다시 찾는다 (차가 보는 방향과 같은 쪽 경로만)
+            self.idx = self._relock(x, y)
+            self.n_relock += 1
+            self.get_logger().warn(f'경로에서 {float(d.min()):.2f} m 벗어남 → 경로 전체에서 다시 찾음 (경로 점 {self.idx})')
+            return 0.0
         new = int(ids[int(np.argmin(d))])
         step = (new - self.idx) % self.n
         if step > self.n // 2:    # 뒤로 간 경우 (거의 없음)
@@ -519,6 +528,16 @@ class RacelinePursuit(Node):
         advanced = float(sum(self.seg[(self.idx + i) % self.n] for i in range(step)))
         self.idx = new
         return advanced
+
+    def _relock(self, x, y):
+        """경로 전체에서 가장 가까운 점. 차 방향(pose_now)을 알면 진행 방향이 차와 90° 안쪽인 점만 (반대편 직선 방지)."""
+        d = np.hypot(self.xy[:, 0] - x, self.xy[:, 1] - y)
+        if self.pose_now is not None:
+            t = np.roll(self.xy, -1, axis=0) - np.roll(self.xy, 1, axis=0)
+            same = np.cos(np.arctan2(t[:, 1], t[:, 0]) - self.pose_now[2]) > 0.0
+            if same.any():
+                d = np.where(same, d, np.inf)
+        return int(np.argmin(d))
 
     def _point_ahead(self, dist):
         """현재 인덱스에서 경로를 따라 dist[m] 앞의 점과 인덱스."""
@@ -1215,7 +1234,7 @@ class RacelinePursuit(Node):
                                    f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms), '
                                    f'TTC 감속 {self.ttc_count}회, 움직이는 장애물 감지 {self.n_moving_log}회')
             self.get_logger().info(f'늦은 브레이크 {self.n_late / self.rate:.1f} s, 급회피 {self.n_steer / self.rate:.1f} s, '
-                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, 전진 탈출 {self.n_escape}회, SLAM 튐 무시 {self.n_jump}회')
+                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, 전진 탈출 {self.n_escape}회, SLAM 튐 무시 {self.n_jump}회, 경로 다시 찾음 {self.n_relock}회')
 
 
 def main():
