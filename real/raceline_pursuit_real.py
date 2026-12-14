@@ -101,6 +101,14 @@ class RacelinePursuit(Node):
         self.jump_accept = p('jump_accept', 1.0).value          # [12/12] 바뀐 위치가 이만큼[s] 계속되면 진짜로 보고 받아들임
         self.relock_dist = p('relock_dist', 0.8).value          # [12/14] 경로에서 이만큼[m] 넘게 떨어지면 경로 전체에서 다시 찾음
         self.n_relock = 0
+        # [12/14] 위치추정(localizer)이 '위치 확실(ok)' 이 아니면 정지: 틀린 위치로 달리면 벽을 장애물로 보고 후진·회전·역주행
+        self.loc_gate = p('loc_gate', True).value
+        self.loc_state, self.loc_t, self.loc_paused = None, None, False
+        # [12/14] 역주행 감지: 차 방향이 경로 방향과 wrong_way_deg 넘게 반대인 채로 wrong_way_time[s] 이면 정지 (전진 중일 때만)
+        self.wrong_way_deg = p('wrong_way_deg', 120.0).value
+        self.wrong_way_time = p('wrong_way_time', 1.0).value
+        self.wrong_since = None
+        self.n_locstop = 0
         self.jump_since = None
         self.scan_timeout = p('scan_timeout', 0.5).value    # 이 시간 동안 라이다가 안 오면 정지 [s]
         self.wheelbase = p('wheelbase', 0.20).value         # LIMO 축거 200 mm (시뮬은 0.24)
@@ -263,6 +271,9 @@ class RacelinePursuit(Node):
             from std_msgs.msg import Empty
             self.create_subscription(Empty, '/team6/go', lambda _m: self._go('신호 /team6/go'), 10)
             threading.Thread(target=self._wait_enter, daemon=True).start()
+        if self.loc_gate:
+            from std_msgs.msg import String
+            self.create_subscription(String, '/team6/loc', self._on_loc, 10)
         self.create_timer(1.0 / self.rate, self._control)
         self.create_timer(1.0, self._publish_plan)
         self.get_logger().info(
@@ -579,7 +590,8 @@ class RacelinePursuit(Node):
             return self._lookup('map', 'base_link')
         # [12/12] 출발 전(대기 중)엔 필터 안 함: 손으로 차를 고쳐 놓으면 map→odom 이 진짜로 바뀐다
         #   (예전: 대기 중 15 cm·20° 옮기자 '튐'으로 보고 계속 무시 → 엉뚱한 위치로 출발)
-        if self.mo_good is not None and getattr(self, 'go', True):
+        # [12/14] 위치추정이 길을 잃어 정지했던 동안(loc_paused)도 필터 안 함: 다시 찾은 위치는 크게 바뀌는 게 정상
+        if self.mo_good is not None and getattr(self, 'go', True) and not getattr(self, 'loc_paused', False):
             dd = math.hypot(mo[0] - self.mo_good[0], mo[1] - self.mo_good[1])
             dy = abs(math.atan2(math.sin(mo[2] - self.mo_good[2]), math.cos(mo[2] - self.mo_good[2])))
             if dd > self.jump_dist or dy > self.jump_yaw:
@@ -602,6 +614,19 @@ class RacelinePursuit(Node):
         c, s = math.cos(mo[2]), math.sin(mo[2])
         return (mo[0] + c * ob[0] - s * ob[1], mo[1] + s * ob[0] + c * ob[1],
                 math.atan2(math.sin(mo[2] + ob[2]), math.cos(mo[2] + ob[2])))
+
+    def _on_loc(self, m):
+        self.loc_state, self.loc_t = m.data, time.time()
+
+    def _loc_ok(self):
+        """localizer 를 안 쓰는 모드(SLAM 매핑 등)는 /team6/loc 이 안 오니 항상 OK. 한 번이라도 왔으면 그때부터 검사."""
+        if not self.loc_gate or self.loc_t is None:
+            return True, ''
+        if time.time() - self.loc_t > 1.0:
+            return False, '위치추정 상태가 1초 넘게 안 옴'
+        if not self.loc_state.startswith('ok'):
+            return False, f'위치추정 상태 {self.loc_state}'
+        return True, ''
 
     def _wait_enter(self):
         line = sys.stdin.readline()          # 끝(EOF)이면 '' → 출발 안 함 (launch 로 켜져 입력이 없을 때 저절로 출발하지 않게)
@@ -639,7 +664,35 @@ class RacelinePursuit(Node):
                 self.ready_said = True
                 print('\n[출발 대기] 준비 완료 (위치·라이다 OK). 조교님 "출발" 에 맞춰 Enter  (멈추기/취소: Ctrl+C)', flush=True)
             return
+        ok, why = self._loc_ok()
+        if not ok:
+            # 위치가 불확실 → 정지 (후진·탈출 복구도 취소). localizer 가 다시 찾으면 저절로 이어서 출발
+            self._stop()
+            self.recovery_until, self.blocked_since, self.stuck_ref, self.ttc_zero_since = None, None, None, None
+            if not self.loc_paused:
+                self.loc_paused = True
+                self.n_locstop += 1
+            self.get_logger().warn(f'{why} → 위치를 다시 찾을 때까지 정지', throttle_duration_sec=1.0)
+            return
+        if self.loc_paused:
+            self.loc_paused = False
+            if self.idx is not None:
+                self.idx = self._relock(x, y)          # 위치가 크게 바뀌었을 수 있으니 경로 위 자리도 다시
+            self.get_logger().info(f'위치 다시 확실 → 이어서 주행 (경로 점 {self.idx})')
         self.progress += self._update_index(x, y)
+        # 역주행 감지 (복구 후진 중은 제외)
+        if self.recovery_until is None and self.v_cmd >= 0.0:
+            t = self.xy[(self.idx + 1) % self.n] - self.xy[self.idx - 1]
+            if math.cos(math.atan2(t[1], t[0]) - yaw) < math.cos(math.radians(self.wrong_way_deg)):
+                if self.wrong_since is None:
+                    self.wrong_since = time.time()
+                elif time.time() - self.wrong_since > self.wrong_way_time:
+                    self._stop()
+                    self.get_logger().warn('역주행 방향 감지 (차가 경로 반대 방향) → 정지. '
+                                           'Ctrl+C → 차를 진행 방향으로 놓고 Enter(준비) → Enter(출발)', throttle_duration_sec=2.0)
+                    return
+            else:
+                self.wrong_since = None
         if self.start_time is None:
             self.start_time = self.get_clock().now()
             dt = f' ({self.go_why} 후 {(time.perf_counter() - self.go_t) * 1000:.0f} ms)' if self.go_t else ''
@@ -1234,7 +1287,7 @@ class RacelinePursuit(Node):
                                    f'/ 최대 {ms.max():.1f} ms (주기 {1000.0 / self.rate:.0f} ms), '
                                    f'TTC 감속 {self.ttc_count}회, 움직이는 장애물 감지 {self.n_moving_log}회')
             self.get_logger().info(f'늦은 브레이크 {self.n_late / self.rate:.1f} s, 급회피 {self.n_steer / self.rate:.1f} s, '
-                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, 전진 탈출 {self.n_escape}회, SLAM 튐 무시 {self.n_jump}회, 경로 다시 찾음 {self.n_relock}회')
+                                   f'후진 대신 대기 {self.n_wait}회, 후진 {self.n_reverse}회, 전진 탈출 {self.n_escape}회, SLAM 튐 무시 {self.n_jump}회, 경로 다시 찾음 {self.n_relock}회, 위치 불확실 정지 {self.n_locstop}회')
 
 
 def main():
