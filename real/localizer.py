@@ -88,6 +88,8 @@ class Localizer(Node):
         self.min_score = p('min_score', 0.45).value          # 이보다 낮으면 '못 맞춤' (예측만 씀)
         self.good_score = p('good_score', 0.55).value        # 전역 찾기 성공 기준
         self.check_score = p('check_score', 0.75).value      # 출발 전 확인: 이보다 낮으면 다시 찾기 (제자리면 보통 0.9 이상)
+        self.auto_reloc = p('auto_reloc', 1.5).value         # [12/14] 이만큼[s] 계속 지도와 안 맞으면 저절로 지도 전체에서 다시 찾기 (0 = 끔)
+        self.last_auto = 0.0
         self.sigma = p('sigma', 0.05).value
         self.w_xy = p('w_xy', 2.0).value                     # odom 예측에서 10 cm 벗어나면 점수 -0.02
         self.w_th = p('w_th', 2.0).value                     # 5° 벗어나면 -0.015
@@ -142,6 +144,7 @@ class Localizer(Node):
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
         self.create_timer(0.05, self.publish_tf)
         self.create_timer(2.0, self.status)
+        self.create_timer(0.2, self.watch)          # [12/14] 상태를 자주 (주행 코드가 위치가 불확실하면 멈춤) + 길 잃으면 자동 재탐색
         self.publish_map()
         self.create_timer(5.0, self.publish_map)   # RViz 를 나중에 켜도 지도가 보이게 (지도가 작아 부담 없음)
 
@@ -426,15 +429,34 @@ class Localizer(Node):
             self.get_logger().info(f'[loc] 스캔 처리 평균 {ms:.0f} ms ({self.t_n}회, 점수 {self.last_score:.2f})'
                                    + (' → 느림: 라이다 주기보다 길어 위치가 늦게 따라옴' if ms > 80 else ''))
             self.t_sum, self.t_n, self.t_log = 0.0, 0, time.time()
-        if self.map_odom is None:
-            s = 'searching' if self.busy else 'waiting'
-        else:
+        if self.map_odom is not None:
             lost = time.time() - self.last_good
-            s = f'ok {self.last_score:.2f}' if lost < 1.0 else f'weak {self.last_score:.2f} {lost:.0f}s'
             if lost > 3.0 and not self.busy:
                 self.get_logger().warn(f'[loc] {lost:.0f}초째 라이다가 지도와 잘 안 맞음 (점수 {self.last_score:.2f}) '
                                        '→ 멈추고 차를 트랙 가운데에 두고 Enter (출발 전에 다시 확인함)')
-        self.st_pub.publish(String(data=s))
+
+    def state(self):
+        if self.map_odom is None:
+            return 'searching' if self.busy else 'waiting'
+        if self.busy or self.req is not None:
+            return 'searching'
+        lost = time.time() - self.last_good
+        return f'ok {self.last_score:.2f}' if lost < 1.0 else f'weak {self.last_score:.2f} {lost:.0f}s'
+
+    def watch(self):
+        """[12/14] 손으로 멀리 옮기거나 미끄러져 추적이 놓치면(±0.6 m 넓은 찾기로도 안 맞음) 예전엔 경고만 하고
+        틀린 위치를 계속 냈다 → 주행 코드가 벽을 장애물로 보고 후진·제자리 회전·역주행.
+        이제 auto_reloc 초 넘게 안 맞으면 지도 전체에서 다시 찾는다 (동점이면 지금 위치 근처). 그동안 상태 'searching' → 주행은 정지."""
+        if (self.auto_reloc > 0 and self.map_odom is not None and not self.busy and self.req is None
+                and self.scan is not None and time.time() - self.last_good > self.auto_reloc
+                and time.time() - self.last_auto > 3.0):
+            self.last_auto = time.time()
+            with self.lock:
+                prior = compose(self.map_odom, self.scan[1])
+            self.get_logger().warn(f'[loc] {time.time() - self.last_good:.1f}초째 지도와 안 맞음 (점수 {self.last_score:.2f}) '
+                                   '→ 길 잃음: 지도 전체에서 다시 찾는 중 (그동안 주행 정지)')
+            self.req, self.req_prior = 'global', prior
+        self.st_pub.publish(String(data=self.state()))
 
     def publish_map(self):
         m = OccupancyGrid()
