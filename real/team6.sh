@@ -382,7 +382,7 @@ loc_check() {
 }
 
 pursuit_cmd() {   # DRIVE_ARGS(v_max:= laps:= extra:=) → 주행 코드 직접 실행 명령 (출발 대기 wait_go)
-  local v=1.2 l=0 ex="" a     # [12/12] 기본 최고 1.2 m/s (가짜 차 실차 지도 3/3 안 닿음). 더 빠르게: start v_max:=1.5
+  local v=1.0 l=0 ex="" a     # [12/16] 기본 최고 1.0 m/s (팀 PRO 최대 속도에 맞춤). 낮추기: start v_max:=0.5
   for a in "${DRIVE_ARGS[@]}"; do
     case "$a" in v_max:=*) v=${a#v_max:=} ;; laps:=*) l=${a#laps:=} ;; extra:=*) ex=${a#extra:=} ;; esac
   done

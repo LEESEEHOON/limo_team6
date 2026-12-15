@@ -50,6 +50,6 @@ teleop/자율주행은 `control_mode: 1` 일 때만 먹는다 (`./team6.sh statu
 | `race` | bringup + SLAM(매핑) + 주행 | 새 SLAM 은 켠 자리가 원점 → **매핑 때와 같은 자리·방향**에서 켜야 레이싱 라인이 맞음. `build_raceline` 은 안 켬 (Q1 결과 보존) |
 | `loc` | bringup + SLAM(위치추정, `maps/q1_map`) + 주행 | `race` 와 같은 조건. 지도 경로는 자동 |
 
-인자: `bringup`(true), `output`(ackermann), `v_max`(0.5), `laps`(1), `extra`(""), `slam_delay`(8.0 s), `relay`(true), `rviz`(false)
+인자: `bringup`(true), `output`(ackermann), `v_max`(1.0), `laps`(1), `extra`(""), `slam_delay`(8.0 s), `relay`(true), `rviz`(false)
 
 RViz 같이 켜기: `./team6.sh map rviz:=true` (PRO 만. 리모 화면 터미널, 또는 노트북에서 `ssh -X wego@IP` 로 접속하면 노트북에 뜸.)
