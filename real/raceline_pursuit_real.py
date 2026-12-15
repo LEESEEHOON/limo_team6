@@ -173,6 +173,12 @@ class RacelinePursuit(Node):
         self.corner_trigger = p('corner_trigger', 0.8).value    # 코너 안에서의 steer_trigger [m]
         # [베르스타펜] B: 장애물(벽 제외) 옆은 차폭 하나 남기듯 여유를 더 두고 지나감 (속도는 안 줄임)
         self.pass_margin = p('pass_margin', 0.03).value        # 장애물 옆에 이만큼 더 띄우는 걸 선호 [m] (비용, 막지는 않음)
+        # [12/16] 콘은 라이다 높이에선 가늘지만(몸통) 바닥 받침이 더 넓다 → 지도에 없는 물체의 점 둘레에 점을 더해 이만큼[m] 크게 본다 (벽은 그대로)
+        self.obs_inflate = p('obs_inflate', 0.07).value
+        self.thin_max = p('thin_max', 0.16).value               # 폭이 이보다 좁은 덩어리만 콘으로 본다 [m] (상대 차까지 크게 보면 추월 길이 막힘)
+        # [12/16] 막다른 홈 막기: 레이싱 라인에서 이만큼[m] 넘게 떨어진 빈 공간은 가상 벽 (급회피하다 홈에 들어가 후진만 반복하던 문제). 0 = 끔
+        self.pocket_dist = p('pocket_dist', 0.95).value
+        self.pocket_pts = np.empty((0, 2))
         self.w_pass = p('w_pass', 0.5).value                    # 그 비용 크기
         self.w_merge = p('w_merge', 1.0).value                  # 옆에 차가 있는 쪽으로 차선 옮기기 비용 (추월 마무리)
         # [베르스타펜] C: 급회피 중이라도 옆이 넉넉하면 v_avoid에 묶이지 않고 코너 한계 속도까지
@@ -349,6 +355,14 @@ class RacelinePursuit(Node):
                     near |= pad[r + dy:r + dy + h, r + dx:r + dx + w]
         self.wall = near | ~(occ | free)         # 벽 근처 + 매핑 때 못 본 곳(트랙 밖)
         self.occ_map = occ
+        if self.pocket_dist > 0.0:
+            rr, cc = np.nonzero(free)
+            even = (rr + cc) % 2 == 0                 # 계산량 줄이기 (한 칸 걸러)
+            rr, cc = rr[even], cc[even]
+            q = np.column_stack([self.wall_ox + (cc + 0.5) * self.wall_res, self.wall_oy + (rr + 0.5) * self.wall_res])
+            dl = np.concatenate([np.hypot(b[:, None, 0] - self.xy[None, :, 0], b[:, None, 1] - self.xy[None, :, 1]).min(axis=1)
+                                 for b in np.array_split(q, max(1, len(q) // 2000))]) if len(q) else np.zeros(0)
+            self.pocket_pts = q[(dl > self.pocket_dist) & (dl < self.pocket_dist + 1.5 * self.wall_res)]
         self.get_logger().info(f'벽 지도 사용: {self.wall_map_path} ({w}x{h}, 벽 여유 {self.wall_tol:.2f} m)')
 
     def _is_wall(self, pm):
@@ -362,6 +376,26 @@ class RacelinePursuit(Node):
         ok = (r >= 0) & (r < h) & (c >= 0) & (c < w)
         out[:] = True
         out[ok] = self.wall[r[ok], c[ok]]
+        return out
+
+    def _thin(self, pm, is_obs):
+        """장애물 점 중 폭이 좁은 덩어리(콘)에 속한 점. 12 cm 안에 이어진 점끼리 한 덩어리."""
+        out = np.zeros(len(pm), dtype=bool)
+        ids = np.nonzero(is_obs)[0]
+        q = pm[ids]
+        near = np.hypot(q[:, None, 0] - q[None, :, 0], q[:, None, 1] - q[None, :, 1]) < 0.12
+        left = np.ones(len(ids), dtype=bool)
+        while left.any():
+            grp = np.zeros(len(ids), dtype=bool)
+            grp[int(np.argmax(left))] = True
+            while True:
+                g2 = near[grp].any(axis=0)
+                if (g2 == grp).all():
+                    break
+                grp = g2
+            left &= ~grp
+            if np.hypot(*np.ptp(q[grp], axis=0)) < self.thin_max:
+                out[ids[grp]] = True
         return out
 
     def _obstacles(self, x, y, yaw):
@@ -384,7 +418,24 @@ class RacelinePursuit(Node):
                 ob = ob[::int(math.ceil(len(ob) / 300))]
         c, s = math.cos(yaw), math.sin(yaw)
         pm = np.column_stack([x + c * ob[:, 0] - s * ob[:, 1], y + s * ob[:, 0] + c * ob[:, 1]])
-        return ob, pm, ~self._is_wall(pm)
+        is_obs = ~self._is_wall(pm)
+        thin = self._thin(pm, is_obs) if self.obs_inflate > 0.0 and is_obs.any() else None
+        if thin is not None and thin.any():
+            a = np.arange(6) * math.pi / 3
+            ring = self.obs_inflate * np.column_stack([np.cos(a), np.sin(a)])
+            extra = (ob[thin][:, None, :] + ring[None]).reshape(-1, 2)
+            if len(extra) > 72:
+                extra = extra[::int(math.ceil(len(extra) / 72))]
+            ob = np.vstack([ob, extra])
+            pm = np.vstack([pm, np.column_stack([x + c * extra[:, 0] - s * extra[:, 1], y + s * extra[:, 0] + c * extra[:, 1]])])
+            is_obs = np.concatenate([is_obs, np.ones(len(extra), dtype=bool)])
+        if len(self.pocket_pts) and np.hypot(self.xy[:, 0] - x, self.xy[:, 1] - y).min() < self.pocket_dist - 0.10:
+            q = self.pocket_pts[np.hypot(self.pocket_pts[:, 0] - x, self.pocket_pts[:, 1] - y) < 2.0]   # 이미 홈 안이면 안 씀 (나와야 하니까)
+            dx, dy = q[:, 0] - x, q[:, 1] - y
+            ob = np.vstack([ob, np.column_stack([c * dx + s * dy, -s * dx + c * dy])])
+            pm = np.vstack([pm, q])
+            is_obs = np.concatenate([is_obs, np.zeros(len(q), dtype=bool)])
+        return ob, pm, is_obs
 
     # ------------------------------------------------------------------ [추적] 다른 리모
     def _track(self, ob, pm, is_obs):
