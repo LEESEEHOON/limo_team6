@@ -104,6 +104,8 @@ class Localizer(Node):
         g = np.load(self.grid_path)
         self.occ, self.free = g['occ'].astype(bool), g['free'].astype(bool)
         self.res, self.ox, self.oy = float(g['res']), float(g['ox']), float(g['oy'])
+        # [12/15] 지도에 주행 방향이 정해져 있으면(cw/ccw) 경로를 뒤집지 않고, 차가 반대로 놓였으면 알려 준다
+        self.fixed_dir = str(g['direction']) if 'direction' in g.files else 'any'
         self.h, self.w = self.occ.shape
         self.dist = dist_field(self.occ, self.res)
         rr_o, cc_o = np.nonzero(self.occ)
@@ -164,7 +166,7 @@ class Localizer(Node):
         """출발 직전 확인: 지금 위치가 라이다와 잘 맞으면 그대로, 아니면(손으로 옮김) 지도 전체에서 다시 찾기"""
         ok = self.map_odom is not None and time.time() - self.last_good < 1.0 and self.last_score >= self.check_score
         if ok:
-            if not self.oriented and self.scan is not None:
+            if (not self.oriented or self.fixed_dir != 'any') and self.scan is not None:
                 self.set_direction(compose(self.map_odom, self.scan[1]))
             self.get_logger().info(f'[loc] 위치 확인: 그대로 (점수 {self.last_score:.2f})')
         else:
@@ -313,7 +315,8 @@ class Localizer(Node):
                 self.map_odom = compose(best, inverse(ob))
             self.last_good, self.last_score = time.time(), sc
             self.n_found += 1
-            if req == 'ready' and sc >= self.good_score and not self.oriented:
+            if sc >= self.good_score and ((req == 'ready' and not self.oriented)
+                                          or (req in ('ready', 'global') and self.oriented and self.fixed_dir != 'any')):
                 self.set_direction(best)             # 로그(위치 찾음)보다 먼저 → start 가 로그를 본 뒤 주행 코드가 새 경로를 읽음
             amb = ' (확실)'
             risky = [a for a in alts if not self.symmetric(best, a)]
@@ -350,14 +353,65 @@ class Localizer(Node):
         for q in picks:
             pose, sc = self.refine(q, p120)
             ref.append((pose[0], pose[1], pose[2], sc))
-        ref.sort(key=lambda r: -r[3])
-        top = ref[0][3]
-        # 사실상 같은 점수(1% 안)가 여러 곳이면 (대칭 트랙) prior 에 가까운 쪽. 대칭이면 어느 쪽이든 경로가 똑같이 보여 주행엔 지장 없음
-        near_eq = [r for r in ref if r[3] >= 0.99 * top]
+        # [12/15] 마지막 고르기는 '보이는 거리' 로 다시 채점: 벽에 붙는 점수만 보면, 네모나고 폭이 일정한 트랙에서
+        #   콘·상대 차에 맞은 점 때문에 정답이 깎여 비슷하게 생긴 다른 코너가 이기는 일이 있었다 (가짜 트랙에서 출발 자리 37% 틀림)
+        full = self.sub(pts, 300)
+        tan = self.path_dirs()
+        ray = {}
+        for r in ref:
+            v = self.ray_score(r[:3], full)
+            if tan is not None:                                  # 주행 방향(시계방향)을 보고 있는 자리를 조금 선호
+                k = int(np.argmin(np.hypot(tan[0][:, 0] - r[0], tan[0][:, 1] - r[1])))
+                v += 0.02 if math.cos(tan[1][k] - r[2]) > 0.5 else 0.0
+            ray[r] = v
+        ref.sort(key=lambda r: -ray[r])
+        top = ray[ref[0]]
+        # 사실상 같은 점수가 여러 곳이면 (대칭 트랙) prior 에 가까운 쪽. 대칭이면 어느 쪽이든 경로가 똑같이 보여 주행엔 지장 없음
+        near_eq = [r for r in ref if ray[r] >= top - 0.004]
         best = min(near_eq, key=lambda r: math.hypot(r[0] - prior[0], r[1] - prior[1]) + 0.3 * abs(wrap(r[2] - prior[2])))
-        alts = [r for r in ref if r is not best and r[3] >= 0.99 * top
+        alts = [r for r in ref if r is not best and ray[r] >= top - 0.012
                 and (math.hypot(r[0] - best[0], r[1] - best[1]) > 0.3 or abs(wrap(r[2] - best[2])) > math.radians(30))]
         return best[:3], best[3], alts
+
+    def path_dirs(self):
+        """주행 방향이 정해져 있을 때(cw/ccw) 글로벌 패스의 (점, 방향). 아니면 None"""
+        if self.fixed_dir == 'any' or not os.path.exists(self.csv_path):
+            return None
+        xy = np.loadtxt(self.csv_path, delimiter=',', ndmin=2)[:, :2]
+        t = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
+        return xy, np.arctan2(t[:, 1], t[:, 0])
+
+    def ray_score(self, pose, pts):
+        """[12/15] 이 자리라면 라이다가 실제처럼 보였을까. 점마다: 지도 벽까지 거리와 맞음 1 / 더 짧음(콘·상대 차가 가림) 0.6 /
+        더 김(벽을 뚫고 봐야 함 = 있을 수 없음) -1. 벽에 스치는 점은 거리가 크게 달라도 끝점이 벽에 붙으면 맞음으로 본다."""
+        lx, ly = self.laser[:2]
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        x0, y0 = pose[0] + c * lx - s * ly, pose[1] + s * lx + c * ly
+        X, Y = pose[0] + c * pts[:, 0] - s * pts[:, 1], pose[1] + s * pts[:, 0] + c * pts[:, 1]
+        r = np.hypot(X - x0, Y - y0)
+        ux, uy = (X - x0) / np.maximum(r, 1e-6), (Y - y0) / np.maximum(r, 1e-6)
+
+        def wall_d(x, y):
+            ci = ((x - self.ox) / self.res).astype(int)
+            ri = ((y - self.oy) / self.res).astype(int)
+            ok = (ci >= 0) & (ci < self.w) & (ri >= 0) & (ri < self.h)
+            d = np.full(len(x), D_CAP)
+            d[ok] = self.dist[ri[ok], ci[ok]]
+            return d
+        e = np.zeros(len(r))                                     # 이 자리에서 각 빛이 지도 벽에 닿는 거리
+        live = np.ones(len(r), dtype=bool)
+        for _ in range(80):
+            d = wall_d(x0 + ux * e, y0 + uy * e)
+            live &= (d > 0.5 * self.res) & (e < r + 0.5)
+            if not live.any():
+                break
+            e = np.where(live, e + np.maximum(0.9 * d, 0.5 * self.res), e)
+        on_wall = np.exp(-0.5 * (wall_d(X, Y) / 0.07) ** 2)
+        val = np.where(r > e + 0.20, -1.0, np.where(r < e - 0.20, 0.6, 0.0) + 0.0)
+        near = np.abs(r - e) <= 0.20
+        val = np.where(near, on_wall, val)
+        val = np.where(~near & (r < e) & (on_wall > 0.6), on_wall, val)      # 짧지만 끝점이 벽 = 스치는 점
+        return float(val.mean())
 
     def symmetric(self, a, b):
         """a 대신 b 라고 착각해도 괜찮은가 = 지도 전체를 (a→b) 만큼 옮겨도 벽이 그대로 겹치는가 (대칭 트랙).
@@ -395,7 +449,10 @@ class Localizer(Node):
         k = int(np.argmin(np.hypot(xy[:, 0] - pose[0], xy[:, 1] - pose[1])))
         t = xy[(k + 1) % len(xy)] - xy[k - 1]
         dot = math.cos(pose[2]) * t[0] + math.sin(pose[2]) * t[1]
-        if dot < 0:
+        if dot < 0 and self.fixed_dir != 'any':
+            self.get_logger().warn('[loc] 차가 경로 반대 방향을 보고 있음 → '
+                                   f'이 경기는 {"시계" if self.fixed_dir == "cw" else "반시계"}방향! 차를 180도 돌려 놓으세요')
+        elif dot < 0:
             np.savetxt(self.csv_path, data[::-1], fmt='%.4f', delimiter=',')
             self.get_logger().info('[loc] 차가 경로 반대 방향을 보고 있음 → 글로벌 패스 방향을 차 방향으로 뒤집어 저장')
         else:

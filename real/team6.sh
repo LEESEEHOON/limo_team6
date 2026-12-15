@@ -403,12 +403,21 @@ do_given() {
   LOG=/tmp/team6_given.log
   [ -n "$DOCKER" ] && LOG="$T6DIR/team6_given.log"    # 컨테이너 안에서 쓰고 본체에서 읽음 (같은 폴더가 연결돼 있음)
   # 1) 지도: real/given_map/ 의 yaml (조교님 지도). 없으면 mapstart 로 만든 연습 지도
-  Y=$(ls -t "$R"/given_map/*.yaml 2>/dev/null | head -1)
+  #   [12/15] 시험 준비 시간에 USB 로 받은 지도를 확실히 고르게: 연습 지도(practice_map)는 다른 지도가 없을 때만.
+  #   수정 시각(mtime)은 USB 에서 복사하면 옛 시각이 유지돼 연습 지도가 뽑힐 수 있음 → 이 리모에 들어온 시각(ctime) 순
+  newest() { find "$R/given_map" \( -name '*.yaml' -o -name '*.yml' \) "$@" -printf '%C@\t%p\n' 2>/dev/null | sort -rn | cut -f2-; }
+  Y=$(newest ! -name 'practice_map.*' | head -1)
+  if [ -n "$Y" ]; then
+    [ "$(newest ! -name 'practice_map.*' | wc -l)" -gt 1 ] && echo "[!] 조교님 지도가 여러 개 → 가장 나중에 넣은 것 사용"
+  else
+    Y=$(newest | head -1)
+    [ -n "$Y" ] && echo "[!!] 연습 지도로 달립니다! 시험이면 USB 의 pgm·yaml 을 real/given_map/ 에 복사하고 start 다시"
+  fi
   if [ -z "$Y" ] && [ -f "$R/maps/practice_map.yaml" ]; then
     Y="$R/maps/practice_map.yaml"; echo "[!] real/given_map/ 에 조교님 지도가 없어 연습 지도(mapstart 로 만든 것)를 씀"
   fi
   if [ -z "$Y" ]; then
-    echo "[X] 지도가 없음: real/given_map/ 에 조교님 pgm·yaml 을 넣고 GitHub 에 올린 뒤 리모에서 t6pull"
+    echo "[X] 지도가 없음: USB 의 조교님 pgm·yaml 을 real/given_map/ 에 복사"
     echo "    (연습: mapstart 로 한 바퀴 매핑하면 연습 지도가 생겨서 start 가 그걸 씀)"; exit 1
   fi
   echo "[1/4] 지도: $Y"
@@ -421,12 +430,14 @@ do_given() {
   KMAX=$(awk -v f="$CALF" 'BEGIN{s=0.41; t=0.0237; while((getline l < f)>0){split(l,a," "); if(a[1]=="steer_scale")s=a[2]; if(a[1]=="steer_trim")t=a[2]}
          if(t<0)t=-t; r=(0.51-t)*s; k=sin(r)/cos(r)/0.20; if(k>1.6)k=1.6; printf "%.2f", k}')
   echo "      (경로 곡률 한계 $KMAX = 이 리모 최소 회전반경 약 $(awk -v k=$KMAX 'BEGIN{printf "%.2f", 1/k}') m)"
-  PGM="$(dirname "$Y")/$(awk '$1=="image:"{print $2}' "$Y")"
-  if [ ! -f "$CSV" ] || [ ! -f "$R/maps/q1_grid.npz" ] || [ "$Y" -nt "$CSV" ] || [ "$PGM" -nt "$CSV" ] \
-     || [ "$R/given_map.py" -nt "$CSV" ] || [ "$(cat "$SRC" 2>/dev/null)" != "$Y $KMAX" ]; then
+  DIR=${T6_DIR:-cw}     # [12/15] 주행 방향: 공지대로 시계방향 (연습 때 바꾸려면 T6_DIR=ccw start / T6_DIR=any start)
+  # [12/15] 파일 시각 대신 내용(지도·경로 코드)으로 비교 → 같은 이름으로 다시 복사해도 바뀐 걸 알아챔
+  SIG="$Y $KMAX $DIR $(cat "$Y" "$(dirname "$Y")"/*.pgm "$R/given_map.py" "$R/build_raceline_real.py" 2>/dev/null | cksum)"
+  if [ ! -f "$CSV" ] || [ ! -f "$R/maps/q1_grid.npz" ] || [ "$(cat "$SRC" 2>/dev/null)" != "$SIG" ]; then
     echo "[2/4] 지도에서 글로벌 패스 만드는 중..."
-    run "python3 $R/given_map.py $Y --kmax $KMAX" || { echo "[X] 글로벌 패스를 못 만듦 (위 메시지 확인)"; exit 1; }
-    echo "$Y $KMAX" > "$SRC"
+    rm -f "$SRC"
+    run "python3 $R/given_map.py $(printf '%q' "$Y") --kmax $KMAX --dir $DIR" || { echo "[X] 글로벌 패스를 못 만듦 (위 메시지 확인)"; exit 1; }
+    echo "$SIG" > "$SRC"
   else
     echo "[2/4] 글로벌 패스: 이미 만든 것 사용 ($CSV)"
   fi
@@ -490,7 +501,14 @@ do_given() {
         loc_last '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대'
     else
       echo "[*] 위치 확인..."
+      o0=$(loc_said '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대')
       if loc_check check; then ok_loc=1; else ok_loc=""; fi
+    fi
+    # [12/15] 시계방향 경기인데 차가 반대로 놓였으면 출발하지 않고 다시
+    if [ "$(loc_said '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대')" -gt "$o0" ] && \
+       loc_last '\[loc\] 글로벌 패스 방향\|\[loc\] 차가 경로 반대' | grep -q '돌려 놓으세요'; then
+      echo "[X] 차가 반대 방향이에요 → 180도 돌려 놓고 (가운데 섬이 차의 오른쪽) 다시 Enter"
+      continue
     fi
     if [ -z "$ok_loc" ]; then
       echo "       → 차를 직선 구간 트랙 가운데에 진행 방향으로 두면 더 확실해요"
